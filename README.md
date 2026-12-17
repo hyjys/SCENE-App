@@ -1,6 +1,6 @@
-# SCENE App v0.6
+# SCENE App v0.7
 
-공연 음원과 영상을 준비하고 무대를 운영하는 Windows 10/11 x64 앱입니다. v0.6에서는 학교 방송에서 쓰는 MIDI를 FluidR3 음색으로 미리듣고 MP3로 저장할 수 있습니다.
+공연 음원과 영상을 준비하고 무대를 운영하는 Windows 10/11 x64 앱입니다. v0.7은 yt-dlp와 호환되는 런타임 패키지를 최신화하고 Python 3.15.3으로 빌드합니다.
 
 [최신 릴리스](https://github.com/hyjys/SCENE-App/releases/latest) · [변경 기록](CHANGELOG.md) · [사용법](docs/SCENE-사용법.txt) · [English](docs/README.en.md)
 
@@ -93,7 +93,7 @@ SCENE BlackScreen 1.0의 화면 덮기 동작을 통합했으며 Epson PJ·DDC/C
 
 준비 모드 시작 시 최신 정식 릴리스를 확인하며 앱 설정에서 자동 확인을 끌 수 있습니다. 상단 **업데이트 확인 → 업데이트 다운로드 → 앱 종료 후 설치** 순서로 진행합니다. 무대 모드에서는 업데이트를 설치하지 않습니다. 다운로드를 취소할 수 있으며 실제 설치는 버튼을 눌렀을 때 시작합니다.
 
-업데이터는 `hyjys/SCENE-App`의 최신 정식 GitHub Release에서 다음 이름을 인식합니다. 태그는 `v0.6`과 같은 숫자 버전을 사용합니다.
+업데이터는 `hyjys/SCENE-App`의 최신 정식 GitHub Release에서 다음 이름을 인식합니다. 태그는 `v0.7`과 같은 숫자 버전을 사용합니다.
 
 - `sceneapp-{version}-windows-x64.exe`
 - `sceneapp-{version}-windows-x64-setup.exe` — 이 저장소의 Inno 출력
@@ -104,10 +104,10 @@ Inno 설치 파일을 직접 빌드하고 Releases에 올리는 방식을 유지
 
 ## 소스 실행 및 재빌드
 
-Windows x64, Python 3.15, PyInstaller 6.22.3을 사용합니다. 버전은 `requirements-lock.txt`로 고정합니다.
+Windows x64, Python 3.15.3, PyInstaller 6.22.3을 사용합니다. 버전은 `requirements-lock.txt`로 고정합니다.
 
 ```powershell
-py -3.15 -m venv .venv
+py -3.15.3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt -r requirements-lock.txt
 .\.venv\Scripts\python.exe tools\fetch_runtime.py
 .\.venv\Scripts\python.exe tools\fetch_ffmpeg.py
@@ -126,7 +126,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -BuildInstaller 
 .\.venv\Scripts\python.exe tools\verify_releases.py
 ```
 
-출력은 `sceneapp.exe`, `dist/scene-app.zip`, `dist/SCENE-App-v0.6-source.zip`과 SHA-256 파일입니다. `-BuildInstaller`는 `dist/sceneapp-0.6-windows-x64-setup.exe`와 SHA-256을 추가합니다. `-IncludeDependencySources`는 `third-party-python-sources-v0.6.zip`과 `third-party-midi-sources-v0.6.zip`을 만듭니다. 릴리스에는 바이너리와 해당 프로젝트·의존성 및 네이티브 구성요소의 대응 소스를 함께 제공하세요.
+출력은 `sceneapp.exe`, `dist/scene-app.zip`, `dist/SCENE-App-v0.7-source.zip`과 SHA-256 파일입니다. `-BuildInstaller`는 `dist/sceneapp-0.7-windows-x64-setup.exe`와 SHA-256을 추가합니다. `-IncludeDependencySources`는 `third-party-python-sources-v0.7.zip`과 `third-party-midi-sources-v0.7.zip`을 만듭니다. 릴리스에는 바이너리와 해당 프로젝트·의존성 및 네이티브 구성요소의 대응 소스를 함께 제공하세요.
 
 ## 라이선스와 소스
 

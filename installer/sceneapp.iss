@@ -7,7 +7,7 @@
 
 #define MyAppName "SCENE App"
 #ifndef AppVersion
-  #define AppVersion "0.6"
+  #define AppVersion "0.7"
 #endif
 #define MyAppVersion AppVersion
 #ifndef StageDir

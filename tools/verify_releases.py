@@ -21,7 +21,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.6"
+VERSION = "0.7"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VARIANTS = {
     "scene": ("scene-app.zip", "SCENE-App", "sceneapp.exe"),
@@ -201,7 +201,7 @@ def frozen_check(executable: Path, arguments: list[str], report_path: Path,
         require(report.get("webview2_runtime") is True, "Microsoft Edge WebView2 Runtime was not available")
         require(report.get("web_javascript") is True, "Embedded WebView2 JavaScript runtime did not run")
         require(report.get("python_api") == "YoutubeDL", "The embedded yt_dlp API was not exercised")
-        require(report.get("yt_dlp") == "2026.10.26", "Unexpected yt_dlp version")
+        require(report.get("yt_dlp") == "2026.12.12", "Unexpected yt_dlp version")
         require(report.get("ejs_scripts", 0) >= 2, "Bundled EJS challenge scripts are missing")
     return report
 
