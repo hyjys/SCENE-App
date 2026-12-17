@@ -21,7 +21,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "build" / "dependency-sources"
-VERSION = "0.7"
+VERSION = "0.8"
 OUTPUT = ROOT / "dist" / f"third-party-python-sources-v{VERSION}.zip"
 MIDI_CACHE = ROOT / "build" / "midi-sources"
 MIDI_PINS = ROOT / "vendor" / "midi-sources.json"

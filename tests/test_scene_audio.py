@@ -261,7 +261,7 @@ class FrameCueTests(unittest.TestCase):
         self.video = Path("bgm3_video.mp4").resolve()
         self.frame.tracks = [self.first, self.second, self.video]
         self.frame._preparation = Mock()
-        self.frame._preparation.cached.side_effect = lambda path: path
+        self.frame._preparation.cached.side_effect = lambda path, amplification=100: path
         self.frame.on_video = Mock()
         self.frame.on_video_action = Mock()
         self.player = FakePlayer()
@@ -287,7 +287,7 @@ class FrameCueTests(unittest.TestCase):
 
     def test_pending_play_is_canceled_by_stop_on_current_transport(self):
         self.frame.execute_cue("play", "1")
-        self.frame._preparation.cached.side_effect = lambda path: None
+        self.frame._preparation.cached.side_effect = lambda path, amplification=100: None
         self.frame.execute_cue("play", "2")
         self.assertEqual(self.frame._pending[1], self.second)
         self.assertEqual(self.player.path, self.first)
@@ -296,7 +296,7 @@ class FrameCueTests(unittest.TestCase):
         self.assertEqual(self.player.state, "stopped")
 
     def test_new_go_replaces_pending_audio_and_video_controls_forward_value(self):
-        self.frame._preparation.cached.side_effect = lambda path: None
+        self.frame._preparation.cached.side_effect = lambda path, amplification=100: None
         self.frame.execute_cue("play", "1")
         self.frame.execute_cue("play", "2")
         self.assertEqual(self.frame._pending[1], self.second)
@@ -338,7 +338,7 @@ class FolderFrameTests(unittest.TestCase):
         self.errors = []
         self.root.report_callback_exception = lambda *error: self.errors.append(error)
         preparation = Mock(events=queue.Queue())
-        preparation.cached.side_effect = lambda path: path
+        preparation.cached.side_effect = lambda path, amplification=100: path
         self.preparation_patch = patch("scene_audio.AudioPreparation", return_value=preparation)
         self.preparation_patch.start()
         self.addCleanup(self.preparation_patch.stop)
@@ -519,7 +519,8 @@ class PreparationTests(unittest.TestCase):
             cache_directory = preparation._directory
             try:
                 preparation.request(source_mp3, urgent=True)
-                path, decoded, error = preparation.events.get(timeout=5)
+                path, amplification, decoded, error = preparation.events.get(timeout=5)
+                self.assertEqual(amplification, 100)
                 self.assertEqual(path, source_mp3.resolve())
                 self.assertEqual(error, "")
                 self.assertEqual(preparation.cached(source_mp3), decoded)

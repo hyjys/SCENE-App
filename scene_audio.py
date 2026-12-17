@@ -90,6 +90,7 @@ def _number(value: object, name: str, minimum: float, maximum: float) -> float:
 @dataclass(frozen=True)
 class TrackSettings:
     default_volume: float = 100
+    amplification: float = 100
     fade_in_seconds: float = 3
     fade_in_from: float = 0
     fade_in_to: float = 100
@@ -103,7 +104,8 @@ class TrackSettings:
         if isinstance(data, dict):
             for key in values:
                 if key in data:
-                    values[key] = _number(data[key], key, 0, 600 if key.endswith("seconds") else 100)
+                    maximum = 600 if key.endswith("seconds") else (1000 if key == "amplification" else 100)
+                    values[key] = _number(data[key], key, 0, maximum)
         return cls(**values)
 
 
@@ -199,28 +201,29 @@ class AudioPreparation:
     """
 
     def __init__(self) -> None:
-        self.events: queue.Queue[tuple[Path, Path | None, str]] = queue.Queue()
+        self.events: queue.Queue[tuple[Path, float, Path | None, str]] = queue.Queue()
         self._jobs: queue.PriorityQueue = queue.PriorityQueue()
         self._counter = 0
         self._closed = threading.Event()
         self._lock = threading.Lock()
-        self._paths: dict[Path, Path] = {}
-        self._signatures: dict[Path, tuple[int, int]] = {}
-        self._queued: set[Path] = set()
-        self._running: Path | None = None
+        self._paths: dict[tuple[Path, float], Path] = {}
+        self._signatures: dict[tuple[Path, float], tuple[int, int]] = {}
+        self._queued: set[tuple[Path, float]] = set()
+        self._running: tuple[Path, float] | None = None
         self._process: subprocess.Popen | None = None
         self._directory = Path(tempfile.mkdtemp(prefix="sceneapp-audio-"))
         self._worker = threading.Thread(target=self._run, name="scene-audio-cache", daemon=True)
         self._worker.start()
 
-    def cached(self, path: Path) -> Path | None:
+    def cached(self, path: Path, amplification: float = 100) -> Path | None:
         path = path.resolve()
-        # PCM WAV already has an accurate native timeline and needs no copy.
-        if path.suffix.lower() == ".wav":
+        # Unmodified PCM WAV already has an accurate native timeline and needs no copy.
+        if path.suffix.lower() == ".wav" and amplification == 100:
             return path
+        key = (path, amplification)
         with self._lock:
-            cached = self._paths.get(path)
-            signature = self._signatures.get(path)
+            cached = self._paths.get(key)
+            signature = self._signatures.get(key)
         try:
             source = path.stat()
             unchanged = signature == (source.st_mtime_ns, source.st_size)
@@ -228,32 +231,34 @@ class AudioPreparation:
             unchanged = False
         return cached if cached and cached.is_file() and unchanged else None
 
-    def request(self, path: Path, *, urgent: bool = False) -> None:
+    def request(self, path: Path, *, urgent: bool = False, amplification: float = 100) -> None:
         path = path.resolve()
-        cached = self.cached(path)
+        cached = self.cached(path, amplification)
         if cached:
-            self.events.put((path, cached, ""))
+            self.events.put((path, amplification, cached, ""))
             return
+        key = (path, amplification)
         with self._lock:
-            if self._closed.is_set() or path == self._running:
+            if self._closed.is_set() or key == self._running:
                 return
-            if path in self._queued and not urgent:
+            if key in self._queued and not urgent:
                 return
-            self._queued.add(path)
+            self._queued.add(key)
             self._counter += 1
-            self._jobs.put((0 if urgent else 10, self._counter, path))
+            self._jobs.put((0 if urgent else 10, self._counter, key))
 
     def _run(self) -> None:
         try:
             while not self._closed.is_set():
                 try:
-                    _priority, _counter, path = self._jobs.get(timeout=.2)
+                    _priority, _counter, key = self._jobs.get(timeout=.2)
                 except queue.Empty:
                     continue
                 with self._lock:
-                    self._queued.discard(path)
-                    self._running = path
-                if self.cached(path):
+                    self._queued.discard(key)
+                    self._running = key
+                path, amplification = key
+                if self.cached(path, amplification):
                     with self._lock:
                         self._running = None
                     continue
@@ -263,13 +268,16 @@ class AudioPreparation:
                 try:
                     source = path.stat()
                     signature = (source.st_mtime_ns, source.st_size)
-                    identity = str(path) + repr(signature)
+                    identity = str(path) + repr(signature) + str(amplification)
                     output = self._directory / (hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".wav")
                     executable = app_dir() / "ffmpeg.exe"
                     if not executable.is_file():
                         raise AppError(f"음원 준비에 필요한 ffmpeg.exe를 찾을 수 없습니다.\n{executable}")
                     command = [str(executable), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(path),
-                               "-map", "0:a:0", "-vn", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", str(output)]
+                               "-map", "0:a:0", "-vn"]
+                    if amplification != 100:
+                        command.extend(["-af", f"volume={amplification / 100:g}"])
+                    command.extend(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", str(output)])
                     # A temporary diagnostic file avoids a full PIPE or unbounded
                     # stderr memory if a damaged input repeats decoder messages.
                     with tempfile.TemporaryFile() as diagnostics:
@@ -286,8 +294,8 @@ class AudioPreparation:
                         raise AppError(f"음원을 준비하지 못했습니다: {path.name}\n{detail or '오디오 트랙을 확인하세요.'}")
                     result = output
                     with self._lock:
-                        self._paths[path] = output
-                        self._signatures[path] = signature
+                        self._paths[key] = output
+                        self._signatures[key] = signature
                 except (OSError, AppError) as exc:
                     error = str(exc)
                     if output:
@@ -300,7 +308,7 @@ class AudioPreparation:
                         self._process = None
                         self._running = None
                 if not self._closed.is_set():
-                    self.events.put((path, result, error))
+                    self.events.put((path, amplification, result, error))
         finally:
             # Only exact files made by this instance are removed. No recursive
             # deletion, folder glob from user input, or source paths are involved.
@@ -456,7 +464,7 @@ class StageAudioFrame(ctk.CTkFrame):
         self._poll_id = None
         self._video_active = False
         self._video_path: Path | None = None
-        self._pending: tuple[str, Path, float | None] | None = None
+        self._pending: tuple[str, Path, float | None, float] | None = None
         self._preparation = AudioPreparation()
         self.update_settings(settings)
         self.transport = AudioTransport(self, on_change=self._refresh_transport, on_error=self._error)
@@ -550,7 +558,7 @@ class StageAudioFrame(ctk.CTkFrame):
         self.folder_var.set(f"{folder} · {len(tracks)}개")
         for path in tracks:
             if path.suffix.lower() in AUDIO_EXTENSIONS:
-                self._preparation.request(path)
+                self._preparation.request(path, amplification=self.track_settings(path).amplification)
         for child in self.list_frame.winfo_children():
             child.destroy()
         self._rows.clear()
@@ -708,11 +716,12 @@ class StageAudioFrame(ctk.CTkFrame):
             return
         dialog = ctk.CTkToplevel(self)
         dialog.title("이 음원 설정")
-        dialog.geometry("440x510")
+        dialog.geometry("440x560")
         dialog.transient(self.winfo_toplevel())
         dialog.columnconfigure(1, weight=1)
         label(dialog, text=path.name, bold=True, wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w", padx=16, pady=14)
-        descriptions = {"default_volume": "일반 재생 기본 볼륨 (%)", "fade_in_seconds": "페이드인 시간 (초)",
+        descriptions = {"default_volume": "일반 재생 기본 볼륨 (%)", "amplification": "음원 증폭 (%)",
+                        "fade_in_seconds": "페이드인 시간 (초)",
                         "fade_in_from": "페이드인 시작 (%)", "fade_in_to": "페이드인 종료 (%)",
                         "fade_out_seconds": "페이드아웃 시간 (초)", "fade_out_from": "페이드아웃 시작 (%)",
                         "fade_out_to": "페이드아웃 종료 (%)"}
@@ -722,8 +731,8 @@ class StageAudioFrame(ctk.CTkFrame):
             variable = tk.StringVar(dialog, f"{value:g}")
             ctk.CTkEntry(dialog, textvariable=variable, width=100, font=font()).grid(row=row_index, column=1, padx=16, pady=7, sticky="ew")
             variables[key] = variable
-        error_var = tk.StringVar(dialog, "설정은 이 폴더의 .scene-audio.json에 저장됩니다.")
-        label(dialog, textvariable=error_var, size=12, wraplength=400).grid(row=8, column=0, columnspan=2, padx=16, pady=8)
+        error_var = tk.StringVar(dialog, "증폭 100%는 원본 음량입니다. 설정은 이 폴더에 저장됩니다.")
+        label(dialog, textvariable=error_var, size=12, wraplength=400).grid(row=9, column=0, columnspan=2, padx=16, pady=8)
 
         def save(reset=False):
             try:
@@ -732,8 +741,8 @@ class StageAudioFrame(ctk.CTkFrame):
             except (OSError, AppError) as exc:
                 error_var.set(str(exc))
 
-        button(dialog, text="전역 기본값 사용", command=lambda: save(True)).grid(row=9, column=0, padx=16, pady=10, sticky="ew")
-        button(dialog, text="저장", accent=True, command=save).grid(row=9, column=1, padx=16, pady=10, sticky="ew")
+        button(dialog, text="전역 기본값 사용", command=lambda: save(True)).grid(row=10, column=0, padx=16, pady=10, sticky="ew")
+        button(dialog, text="저장", accent=True, command=save).grid(row=10, column=1, padx=16, pady=10, sticky="ew")
         dialog.after(50, dialog.grab_set)
 
     def _resolve_target(self, target: str) -> Path | None:
@@ -824,12 +833,13 @@ class StageAudioFrame(ctk.CTkFrame):
             self._select(path)
             return
         if action in {"play", "fade_in"}:
-            prepared = self._preparation.cached(path)
+            config = self.track_settings(path)
+            prepared = self._preparation.cached(path, config.amplification)
             if prepared is None:
-                self._pending = (action, path, value)
+                self._pending = (action, path, value, config.amplification)
                 self._select(path)
                 self.folder_var.set(f"음원 준비 중 · {path.name} (준비되면 재생합니다. ■로 취소)")
-                self._preparation.request(path, urgent=True)
+                self._preparation.request(path, urgent=True, amplification=config.amplification)
                 return
             self.transport.player.prepared_paths[path.resolve()] = prepared
         # A row's pause/stop/out button must never operate a different live cue.
@@ -899,13 +909,13 @@ class StageAudioFrame(ctk.CTkFrame):
             return
         while True:
             try:
-                path, prepared, error = self._preparation.events.get_nowait()
+                path, amplification, prepared, error = self._preparation.events.get_nowait()
             except queue.Empty:
                 break
             if prepared:
                 self.transport.player.prepared_paths[path] = prepared
-            if self._pending and self._pending[1].resolve() == path:
-                action, pending_path, value = self._pending
+            if self._pending and self._pending[1].resolve() == path and self._pending[3] == amplification:
+                action, pending_path, value, _gain = self._pending
                 self._pending = None
                 if self.folder:
                     self.folder_var.set(f"{self.folder} · {len(self.tracks)}개")

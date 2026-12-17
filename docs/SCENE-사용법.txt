@@ -1,8 +1,8 @@
-SCENE App v0.7
+SCENE App v0.8
 공연 준비와 무대 운영 · MIDI 미리듣기와 MP3 저장
 
 [설치와 실행]
-설치형: sceneapp-0.7-windows-x64-setup.exe를 실행합니다.
+설치형: sceneapp-0.8-windows-x64-setup.exe를 실행합니다.
 포터블: scene-app.zip 전체를 쓰기 가능한 폴더에 풀고 sceneapp.exe를 실행합니다.
 sceneapp.exe와 ffmpeg.exe는 같은 폴더에 둡니다.
 vendor/fluidsynth 폴더에는 FluidSynth와 압축한 FluidR3 GM 사운드폰트가 있습니다.

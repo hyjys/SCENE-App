@@ -432,11 +432,11 @@ class ScriptViewerFrame(ctk.CTkFrame):
         self.textbox._textbox.configure(exportselection=False)
         self.status_var = tk.StringVar(self, "표시는 원본 옆 .scene.json 파일에 자동 저장됩니다.")
         label(self, textvariable=self.status_var, size=11, muted=True, wraplength=500).grid(row=4, column=0, sticky="ew", padx=14, pady=(5, 0))
-        self.cue_list = ctk.CTkScrollableFrame(self, height=72, fg_color="#eff5ff",
+        self.cue_list = ctk.CTkScrollableFrame(self, height=48, fg_color="#eff5ff",
             label_text="오디오 하이라이팅 · GO로 실행", label_font=font(12))
         # CTkScrollableFrame's scrollbar defaults to 200 px and otherwise forces
         # a taller grid row even when the canvas height is set to a small value.
-        self.cue_list._scrollbar.configure(height=72)
+        self.cue_list._scrollbar.configure(height=48)
         self.cue_list.grid(row=5, column=0, sticky="ew", padx=12, pady=(6, 12))
         self.cue_list.columnconfigure(0, weight=1)
         self._refresh_cues()
