@@ -11,7 +11,7 @@ import customtkinter as ctk
 from ui_translations import tr
 
 
-VERSION = "0.6"
+VERSION = "0.7"
 FONT_FAMILY = "NanumGothic"
 BACKGROUND = "#f3f6fa"
 TEXT = "#17253d"

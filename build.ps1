@@ -11,11 +11,11 @@ $venvPython = Join-Path $projectRoot '.venv\Scripts\python.exe'
 Push-Location -LiteralPath $projectRoot
 try {
     if (-not (Test-Path -LiteralPath $venvPython)) {
-        & py -3.15 -m venv (Join-Path $projectRoot '.venv')
-        if ($LASTEXITCODE -ne 0) { throw 'Python 3.15 가상환경을 만들지 못했습니다.' }
+        & py -3.15.3 -m venv (Join-Path $projectRoot '.venv')
+        if ($LASTEXITCODE -ne 0) { throw 'Python 3.15.3 가상환경을 만들지 못했습니다.' }
     }
 
-    & $venvPython -c 'import sys; assert sys.version_info[:2] == (3, 15), "Python 3.15 가상환경이 필요합니다."'
+    & $venvPython -c 'import sys; assert sys.version_info[:3] == (3, 15, 3), "Python 3.15.3 가상환경이 필요합니다."'
     if ($LASTEXITCODE -ne 0) { throw '가상환경의 Python 버전을 확인해 주세요.' }
 
     & $venvPython -m pip install -r (Join-Path $projectRoot 'requirements-build.txt')

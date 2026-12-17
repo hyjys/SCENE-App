@@ -21,7 +21,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "build" / "dependency-sources"
-VERSION = "0.6"
+VERSION = "0.7"
 OUTPUT = ROOT / "dist" / f"third-party-python-sources-v{VERSION}.zip"
 MIDI_CACHE = ROOT / "build" / "midi-sources"
 MIDI_PINS = ROOT / "vendor" / "midi-sources.json"
@@ -71,6 +71,7 @@ def pinned_dependencies() -> dict[str, str]:
         name, version = match.groups()
         pins[name] = version
     pins["pyinstaller"] = "6.22.3"
+    pins["pyinstaller-hooks-contrib"] = "2026.11"
     for name, version in pins.items():
         installed = importlib.metadata.version(name)
         if installed != version:

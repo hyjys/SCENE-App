@@ -1,22 +1,22 @@
-# Third-party source and redistribution information — v0.6
+# Third-party source and redistribution information — v0.7
 
 The application code is GPL-3.0-or-later, copyright (C) 2026 hyjys.
 Project source, build scripts, font assets and tests:
-https://github.com/hyjys/SCENE-App/tree/v0.6
+https://github.com/hyjys/SCENE-App/tree/v0.7
 Release archives (binaries, project source and dependency source):
-https://github.com/hyjys/SCENE-App/releases/tag/v0.6
+https://github.com/hyjys/SCENE-App/releases/tag/v0.7
 
 External components retain their own copyright and license. Each portable ZIP
 includes LICENSE, licenses/, and the original Nanum Gothic OFL notice. The
 manifest records the exact component versions and distributed file hashes.
-`SCENE-App-v0.6-source.zip` includes the application sources, build scripts, tests,
+`SCENE-App-v0.7-source.zip` includes the application sources, build scripts, tests,
 font assets, dependency manifests, and matching FFmpeg source/build-recipe archives.
 The separately supplied Python source ZIP below contains the pinned PyPI sources.
 No third-party license is replaced by the application's GPL notice.
 
 ## Python packages
 
-`third-party-python-sources-v0.6.zip` on the same release contains the original
+`third-party-python-sources-v0.7.zip` on the same release contains the original
 source distributions for the versions below, with an upstream URL and verified
 SHA-256 for each file. `tools/package_dependency_sources.py` recreates this ZIP.
 Use each PyPI release page's "Download files" / source distribution for an
@@ -26,25 +26,26 @@ independent copy. Build this application using README.md and requirements-lock.t
 | --- | --- | --- | --- |
 | CustomTkinter | 6.0.0 | MIT | https://pypi.org/project/customtkinter/6.0.0/#files |
 | darkdetect | 0.8.0 | BSD-3-Clause | https://pypi.org/project/darkdetect/0.8.0/#files |
-| packaging | 26.3 | Apache-2.0 or BSD-2-Clause | https://pypi.org/project/packaging/26.3/#files |
-| yt-dlp | 2026.10.26 | Unlicense | https://pypi.org/project/yt-dlp/2026.10.26/#files |
-| yt-dlp-ejs | 0.8.0 | Unlicense; bundled JS: MIT/ISC | https://pypi.org/project/yt-dlp-ejs/0.8.0/#files |
+| packaging | 26.4 | Apache-2.0 or BSD-2-Clause | https://pypi.org/project/packaging/26.4/#files |
+| yt-dlp | 2026.12.12 | Unlicense | https://pypi.org/project/yt-dlp/2026.12.12/#files |
+| yt-dlp-ejs | 0.9.0 | Unlicense; bundled JS: MIT/ISC | https://pypi.org/project/yt-dlp-ejs/0.9.0/#files |
 | Brotli | 1.2.1 | MIT | https://pypi.org/project/brotli/1.2.1/#files |
-| certifi | 2026.10.23 | MPL-2.0 | https://pypi.org/project/certifi/2026.10.23/#files |
-| charset-normalizer | 3.5.2 | MIT | https://pypi.org/project/charset-normalizer/3.5.2/#files |
-| idna | 3.20 | BSD-3-Clause | https://pypi.org/project/idna/3.20/#files |
+| certifi | 2026.11.20 | MPL-2.0 | https://pypi.org/project/certifi/2026.11.20/#files |
+| charset-normalizer | 3.5.3 | MIT | https://pypi.org/project/charset-normalizer/3.5.3/#files |
+| idna | 3.22 | BSD-3-Clause | https://pypi.org/project/idna/3.22/#files |
 | Mutagen | 1.48.1 | GPL-2.0-or-later | https://pypi.org/project/mutagen/1.48.1/#files |
-| PyCryptodome (Cryptodome namespace) | 3.24.1 | BSD/public domain | https://pypi.org/project/pycryptodomex/3.24.1/#files |
+| PyCryptodome (Cryptodome namespace) | 3.24.2 | BSD/public domain | https://pypi.org/project/pycryptodomex/3.24.2/#files |
 | requests | 2.34.2 | Apache-2.0 | https://pypi.org/project/requests/2.34.2/#files |
-| urllib3 | 2.8.0 | MIT | https://pypi.org/project/urllib3/2.8.0/#files |
+| urllib3 | 2.8.1 | MIT | https://pypi.org/project/urllib3/2.8.1/#files |
 | websockets | 17.4 | BSD-3-Clause | https://pypi.org/project/websockets/17.4/#files |
 | python-docx | 1.2.0 | MIT | https://pypi.org/project/python-docx/1.2.0/#files |
-| lxml | 6.1.3 | BSD-3-Clause; bundled XML libraries retain their notices | https://pypi.org/project/lxml/6.1.3/#files |
+| lxml | 6.2.1 | BSD-3-Clause; bundled XML libraries retain their notices | https://pypi.org/project/lxml/6.2.1/#files |
 | typing_extensions | 4.16.0 | PSF-2.0 | https://pypi.org/project/typing_extensions/4.16.0/#files |
 | PyMuPDF | 1.28.2 | AGPL-3.0; commercial alternative not used | https://pypi.org/project/PyMuPDF/1.28.2/#files |
 | Pillow | 13.0.0 | MIT-CMU; bundled image libraries retain their notices | https://pypi.org/project/Pillow/13.0.0/#files |
 | tkwebview | 0.3.0 | MIT; bundled webview DLL: MIT | https://pypi.org/project/tkwebview/0.3.0/#files |
 | PyInstaller bootloader | 6.22.3 | GPL with bootloader exception | https://pypi.org/project/pyinstaller/6.22.3/#files |
+| pyinstaller-hooks-contrib | 2026.11 | Apache-2.0 | https://pypi.org/project/pyinstaller-hooks-contrib/2026.11/#files |
 
 The source archive is generated when `build.ps1 -IncludeDependencySources` or
 the source-packaging tool is run. Publish its output beside the binaries. A
@@ -111,15 +112,15 @@ the wheel's prebuilt DLL; byte-for-byte reconstruction is not claimed.
 
 ## Python and Tcl/Tk
 
-The Windows executable embeds unmodified CPython 3.15.0 and its bundled Tcl/Tk 9.0.4.
+The Windows executable embeds unmodified CPython 3.15.3 and its bundled Tcl/Tk 9.0.4.
 The Python license (including incorporated third-party notices) is included as
 licenses/PYTHON-LICENSE.txt; Tcl/Tk notices are under licenses/ as available in
 the Python installation. CPython source and Windows build instructions:
-https://www.python.org/downloads/release/python-3150/
-https://github.com/python/cpython/tree/v3.15.0
-https://github.com/python/cpython/blob/v3.15.0/PCbuild/readme.txt
+https://www.python.org/downloads/release/python-3153/
+https://github.com/python/cpython/tree/v3.15.3
+https://github.com/python/cpython/blob/v3.15.3/PCbuild/readme.txt
 Tcl/Tk dependency versions, sources and build scripts:
-https://github.com/python/cpython/blob/v3.15.0/PCbuild/get_externals.bat
+https://github.com/python/cpython/blob/v3.15.3/PCbuild/get_externals.bat
 https://github.com/python/cpython-source-deps
 
 ## Deno
@@ -182,7 +183,7 @@ and retains the bank, program and preset names. The conversion settings and
 checksums are in `vendor/fluidsynth.json`.
 
 `build.ps1 -IncludeDependencySources` also creates
-`third-party-midi-sources-v0.6.zip`. Publish it with the binary ZIP and installer.
+`third-party-midi-sources-v0.7.zip`. Publish it with the binary ZIP and installer.
 It includes the unmodified upstream SoundFont and FluidSynth sources,
 dependency sources, vcpkg recipes and licenses. `vendor/midi-sources.json`
 records the archive URLs, lengths and SHA-256 values.
