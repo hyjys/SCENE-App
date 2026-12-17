@@ -1,4 +1,4 @@
-# SCENE App v0.7
+# SCENE App v0.8
 
 The November performance update brings preparation and stage operation into one Windows 10/11 x64 application for the December performance: audio transport, scripts, projector video and installer updates.
 
@@ -48,13 +48,13 @@ Global configuration is `%APPDATA%\SCENE App\settings.json`; imported Google scr
 
 Preparation mode can check GitHub's latest stable release on startup; disable this in settings if desired. The header offers check, download and an explicit close-and-install step. Update installation is blocked in stage mode. Downloads can be cancelled and installation never begins merely from a release check.
 
-The updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v0.7` and upload the matching Inno installer manually. The official release location, declared size and available SHA-256 are checked.
+The updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v0.8` and upload the matching Inno installer manually. The official release location, declared size and available SHA-256 are checked.
 
 `installer/sceneapp.iss` is based on the supplied v0.3 script and preserves AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, lzma2/ultra64 maximum compression, solid compression and separate LZMA process/thread settings.
 
 ## Build and sources
 
-Use Windows x64, Python 3.15.3 and pinned `requirements-build.txt`/`requirements-lock.txt`. See the main README for setup. `build.ps1` builds the EXE, portable ZIP and `dist/SCENE-App-v0.7-source.zip`. `build.ps1 -BuildInstaller` also compiles `dist/sceneapp-0.7-windows-x64-setup.exe` using Inno Setup 7 or newer. Use `-InnoCompiler` to supply an explicit compiler path. `-IncludeDependencySources` adds `third-party-python-sources-v0.7.zip` and `third-party-midi-sources-v0.7.zip`. Artifacts have SHA-256 files.
+Use Windows x64, Python 3.15.3 and pinned `requirements-build.txt`/`requirements-lock.txt`. See the main README for setup. `build.ps1` builds the EXE, portable ZIP and `dist/SCENE-App-v0.8-source.zip`. `build.ps1 -BuildInstaller` also compiles `dist/sceneapp-0.8-windows-x64-setup.exe` using Inno Setup 7 or newer. Use `-InnoCompiler` to supply an explicit compiler path. `-IncludeDependencySources` adds `third-party-python-sources-v0.8.zip` and `third-party-midi-sources-v0.8.zip`. Artifacts have SHA-256 files.
 
 Run `python -m unittest discover -s tests -v` and `python tools/verify_releases.py` in the build environment. Publish corresponding project, dependency and native-component sources beside the release.
 

@@ -7,11 +7,11 @@ VSVersionInfo(
     StringFileInfo([
       StringTable('041204B0', [
         StringStruct('FileDescription', 'SCENE App'),
-        StringStruct('FileVersion', '0.7.0'),
+        StringStruct('FileVersion', '0.8.0'),
         StringStruct('InternalName', 'sceneapp'),
         StringStruct('OriginalFilename', 'sceneapp.exe'),
         StringStruct('ProductName', 'SCENE App'),
-        StringStruct('ProductVersion', '0.7.0')
+        StringStruct('ProductVersion', '0.8.0')
       ])
     ]),
     VarFileInfo([VarStruct('Translation', [1042, 1200])])
