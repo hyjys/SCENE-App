@@ -29,6 +29,7 @@ AUDIO_EXTENSIONS = frozenset({".mp3", ".wav", ".m4a", ".aac", ".wma", ".flac", "
 VIDEO_EXTENSIONS = frozenset({".mp4", ".m4v", ".avi", ".mov", ".mkv", ".wmv", ".webm"})
 MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
 CUE_SETTINGS_FILE = ".scene-audio.json"
+CUE_ORDER_FILE = ".scene-order.json"  # In the show folder the operator opened.
 # Replaced recordings are kept here. The folder is never listed as cues.
 BACKUP_FOLDER = ".scene-originals"
 
@@ -182,6 +183,50 @@ def set_category(path: Path, category: str | None) -> dict | None:
         entry["category"] = category
     write_track_entry(path, entry)
     return entry or None
+
+
+def read_cue_order(folder: Path) -> list[str] | None:
+    """The show's own running order as relative paths, or None if none was made."""
+    path = Path(folder) / CUE_ORDER_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        cues = data.get("cues") if isinstance(data, dict) and data.get("version") == 1 else None
+        if not isinstance(cues, list) or any(not isinstance(cue, str) or not cue for cue in cues):
+            raise ValueError(tr("지원하지 않는 목록 형식입니다."))
+        return cues
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise AppError(tr("대본순 목록을 읽을 수 없어 번호순으로 표시합니다.\n{path}\n{error}", path=path, error=exc)) from exc
+
+
+def write_cue_order(folder: Path, cues: list[str], *, keep_previous: bool = False) -> None:
+    """Save the running order; an unreadable earlier file is set aside, not lost."""
+    path = Path(folder) / CUE_ORDER_FILE
+    if keep_previous and path.exists():
+        path.rename(path.with_name(f"{path.name}.backup-{uuid.uuid4().hex[:8]}"))
+    atomic_write_json(path, {"version": 1, "cues": cues})
+
+
+def match_cue_order(cues: list[str], folder: Path, tracks: list[Path]) -> list[Path | None]:
+    """Find each entry's file. Cutting or matching loudness turns a WAV into an MP3
+    of the same name (and back), so an unambiguous change of audio type still matches."""
+    exact: dict[str, Path] = {}
+    renamed: dict[str, list[Path]] = {}
+    for path in tracks:
+        relative = path.relative_to(folder)
+        exact[relative.as_posix().casefold()] = path
+        if path.suffix.lower() in AUDIO_EXTENSIONS:
+            renamed.setdefault(relative.with_suffix("").as_posix().casefold(), []).append(path)
+
+    def find(cue: str) -> Path | None:
+        found = exact.get(cue.casefold())
+        if found is None and Path(cue).suffix.lower() in AUDIO_EXTENSIONS:
+            candidates = renamed.get(Path(cue).with_suffix("").as_posix().casefold(), [])
+            found = candidates[0] if len(candidates) == 1 else None
+        return found
+
+    return [find(cue) for cue in cues]
 
 
 @dataclass(frozen=True)

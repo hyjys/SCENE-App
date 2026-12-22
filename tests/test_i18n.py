@@ -95,6 +95,7 @@ class TranslationTests(unittest.TestCase):
 
     def test_every_interface_text_is_translated(self):
         import scene_app, scene_editor, scene_script, scene_settings, scene_stage
+        from scene_audio import StageAudioFrame
         import ui_translations  # noqa: F401 - registers the interface catalogue
         for path in sorted(ROOT.glob("*.py")):
             if path.name in {"i18n.py", "ui_translations.py"}:
@@ -107,6 +108,7 @@ class TranslationTests(unittest.TestCase):
                         with self.subTest(file=path.name, line=text.lineno):
                             self.assertIn(text.value, i18n._english)
         named = (*scene_app.MODES, scene_editor.CUT, scene_editor.LEVEL, scene_stage.LOCAL, scene_stage.WEB,
+                 StageAudioFrame.NUMBERED, StageAudioFrame.SCRIPT,
                  *scene_script.ACTIONS.values(), *scene_settings.LABELS.values())
         for text in named:
             with self.subTest(text=text):

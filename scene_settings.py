@@ -28,7 +28,7 @@ LABELS = {
     "fade_out_from": "페이드아웃 시작 (%)", "fade_out_to": "페이드아웃 끝 (%)",
     "video_encoder": "영상 인코더", "video_preset": "영상 속도 프리셋",
 }
-ENCODERS = ("libx264", "h264_qsv", "h264_nvenc")
+ENCODERS = ("libx264", "h264_amf", "h264_nvenc", "h264_qsv")
 PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 
 

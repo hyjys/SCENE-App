@@ -20,7 +20,7 @@ from ui_translations import tr, get_language, set_language
 from ui_theme import (VERSION, BACKGROUND, CATEGORY_COLORS, CATEGORY_LABELS, CheckBox, button, configure_fonts,
                       enable_dpi_awareness, fit_window, font, font_report, label, prepare_ui)
 
-from backend import AppError, Cancelled, ProcessRunner, _validate_url, app_dir
+from backend import AppError, Cancelled, ProcessRunner, _validate_url, app_dir, ffmpeg_path
 from scene_audio import MciPlayer
 from scene_blackscreen import BlackScreenController
 from scene_library import BGM, CATEGORIES
@@ -489,8 +489,8 @@ class SceneApp(ctk.CTk):
         return "break"
 
     def _check_dependencies(self) -> None:
-        if not (app_dir() / "ffmpeg.exe").is_file() and not self._busy:
-            text = tr("앱과 같은 폴더에 필요한 파일을 넣어 주세요: ") + "ffmpeg.exe"
+        if not ffmpeg_path().is_file() and not self._busy:
+            text = tr("앱 폴더에 필요한 파일이 없습니다: ") + "vendor/ffmpeg/ffmpeg.exe"
             self.status_var.set(text)
             self._append_log(text)
 
@@ -552,8 +552,9 @@ class SceneApp(ctk.CTk):
                     operation = lambda runner: convert_scene_video(source, number, title, runner, settings, category=category)
                 else:
                     operation = lambda runner: convert_scene_file(source, number, title, runner, category=category)
-            if not (app_dir() / "ffmpeg.exe").is_file():
-                raise AppError(tr("{name} 파일을 앱과 같은 폴더에 넣어 주세요.\n{folder}", name="ffmpeg.exe", folder=app_dir()))
+            if not ffmpeg_path().is_file():
+                raise AppError(tr("{name} 파일을 찾을 수 없습니다.\n배포본의 폴더 구성을 그대로 유지해 주세요:\n{directory}",
+                                  name="ffmpeg.exe", directory=ffmpeg_path().parent))
         except (AppError, OSError) as error:
             self.last_error = str(error)
             self.status_var.set(str(error))
@@ -868,7 +869,7 @@ def _packaging_self_test(report_path: Path, *, operation: tuple[str, str, str, s
                 raise RuntimeError("The embedded EJS challenge scripts are missing.")
             with yt_dlp.YoutubeDL({"quiet": True, "skip_download": True}) as ydl:
                 report["python_api"] = type(ydl).__name__
-            report["ffmpeg"] = runner.run([str(app_dir() / "ffmpeg.exe"), "-hide_banner", "-version"])[0]
+            report["ffmpeg"] = runner.run([str(ffmpeg_path()), "-hide_banner", "-version"])[0]
         else:
             kind, source, number, title = operation
             app.number_var.set(number)

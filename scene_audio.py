@@ -26,12 +26,13 @@ import uuid
 
 import customtkinter as ctk
 
-from backend import AppError, app_dir
+from backend import AppError, ffmpeg_path
 import scene_cache
 from i18n import tr
 from scene_library import (AUDIO_EXTENSIONS, BGM, SFX, VIDEO_EXTENSIONS, TrackSettings, bounded_number, category_of,
                            cue_number, cue_sort_key, list_media, read_directory_settings, set_category,
                            write_track_entry)
+from scene_order import CueOrderList, OrderEntry
 from scene_settings import LABELS
 from ui_theme import (ACCENT, BACKGROUND, CATEGORY_TINTS, CategoryBadge, ask_category, button, font, label,
                       short_path)
@@ -228,7 +229,7 @@ class AudioPreparation:
                     signature = (source.st_mtime_ns, source.st_size)
                     identity = str(path) + repr(signature) + str(amplification)
                     output = self._directory / (hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".wav")
-                    executable = app_dir() / "ffmpeg.exe"
+                    executable = ffmpeg_path()
                     if not executable.is_file():
                         raise AppError(tr("음원 준비에 필요한 ffmpeg.exe를 찾을 수 없습니다.\n{path}", path=executable))
                     command = [str(executable), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(path),
@@ -399,6 +400,7 @@ def format_time(seconds: float) -> str:
 class StageAudioFrame(ctk.CTkFrame):
     """Local stage media list; constructor does not open a device or folder dialog."""
 
+    NUMBERED, SCRIPT = "번호순", "대본순"
     VIDEO_SEEK_DELAY = 150  # ms; every video seek starts a new decoder process.
 
     def __init__(self, parent, settings: dict, on_video=None, on_error=None, **kwargs) -> None:
@@ -407,6 +409,7 @@ class StageAudioFrame(ctk.CTkFrame):
         self.on_video_action = None
         self.video_status = None
         self.on_error = on_error
+        self.script_path = lambda: None  # The Word script open beside this panel, if any.
         self.folder: Path | None = None
         self.tracks: list[Path] = []
         self.selected: Path | None = None
@@ -415,12 +418,16 @@ class StageAudioFrame(ctk.CTkFrame):
         self._badges: dict[Path, CategoryBadge] = {}
         self._folder_groups: dict[Path, tuple[ctk.CTkButton, ctk.CTkFrame]] = {}
         self._expanded_folders: set[Path] = set()
+        self._rows_stale = False
         self._closed = False
         self._poll_id = None
         self._seek_id = None
         self._video_active = False
         self._video_path: Path | None = None
         self._pending: tuple[str, Path, float | None, float] | None = None
+        # SFX sound over the main cue: each has its own device until it ends.
+        self._effects: dict[Path, AudioTransport] = {}
+        self._pending_effects: dict[Path, tuple[str, float | None, float]] = {}
         self._preparation = AudioPreparation()
         self._default_folder = str(settings.get("audio_folder", ""))
         self.defaults = TrackSettings()
@@ -435,15 +442,20 @@ class StageAudioFrame(ctk.CTkFrame):
         self.folder_var = tk.StringVar(self, tr("음원은 BGM 번호순, 하위 폴더는 이름순으로 표시합니다."))
         folder_label = label(top, textvariable=self.folder_var, muted=True, wraplength=300, justify="left")
         folder_label.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        folder_label.bind("<Configure>", lambda event: folder_label.configure(
-            wraplength=max(120, event.width / self._get_widget_scaling())), add="+")
+        folder_label.bind("<Configure>", lambda _event: folder_label.configure(
+            # The label also reports its inner text, whose width follows the wrapping itself.
+            wraplength=max(120, folder_label.winfo_width() / self._get_widget_scaling())), add="+")
+        self._make_view_bar(top)
         self.list_frame = ctk.CTkScrollableFrame(self, fg_color=BACKGROUND, corner_radius=8)
         self.list_frame.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
         self.list_frame.columnconfigure(0, weight=1)
         self._empty = label(self.list_frame, text=tr("음원 / 영상 폴더를 선택하세요. 하위 폴더도 함께 불러옵니다."), muted=True, wraplength=400)
         self._empty.grid(row=0, column=0, padx=12, pady=20)
+        self.order = CueOrderList(self, self)
+        self.order.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.order.grid_remove()
         current = ctk.CTkFrame(self, fg_color="#eaf1fc", corner_radius=8)
-        current.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
+        current.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 6))
         current.columnconfigure(0, weight=1)
         self.current_var = tk.StringVar(self, tr("현재 재생 · 선택한 음원 없음"))
         label(current, textvariable=self.current_var, bold=True, wraplength=430).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
@@ -464,9 +476,81 @@ class StageAudioFrame(ctk.CTkFrame):
         self.volume_slider = ctk.CTkSlider(volume, from_=0, to=100, command=self._volume)
         self.volume_slider.set(100)
         self.volume_slider.grid(row=0, column=1, sticky="ew")
+        self._make_effects_strip()
         self._poll_id = self.after(200, self._poll)
         self.update_settings(settings)
         self._load_default_folder()
+
+    def _make_view_bar(self, parent) -> None:
+        bar = ctk.CTkFrame(parent, fg_color="transparent")
+        bar.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        bar.columnconfigure(1, weight=1)
+        self.view_switch = ctk.CTkSegmentedButton(bar, values=[tr(self.NUMBERED), tr(self.SCRIPT)], font=font(12),
+                                                  command=lambda value: self.show_order(value == tr(self.SCRIPT)))
+        self.view_switch.set(tr(self.NUMBERED))
+        self.view_switch.grid(row=0, column=0, sticky="w")
+        # Only these change the running order, so they are shown only with it.
+        self.order_tools = ctk.CTkFrame(bar, fg_color="transparent")
+        self.order_tools.grid(row=0, column=2, sticky="e")
+        self._entry_tools = []
+        for column, (text, width, command) in enumerate((
+                (tr("댓글로 채우기"), 86, lambda: self.order.open_comments()),
+                (tr("＋ 추가"), 54, lambda: self.order.open_dialog()), ("▲", 28, lambda: self.order.step(-1)),
+                ("▼", 28, lambda: self.order.step(1)), (tr("한 번 더"), 58, lambda: self.order.duplicate()),
+                (tr("빼기"), 42, lambda: self.order.remove()))):
+            tool = button(self.order_tools, text=text, compact=True, width=width, command=command)
+            tool.grid(row=0, column=column, padx=(4, 0))
+            if column > 1:
+                self._entry_tools.append(tool)
+        self.order_tools.grid_remove()
+
+        def arrange(_event) -> None:  # At the smallest window half its width is too narrow for one line.
+            narrow = bar.winfo_width() < self.view_switch.winfo_reqwidth() + self.order_tools.winfo_reqwidth() + 8
+            if self.order_tools.winfo_manager() and int(self.order_tools.grid_info()["row"]) != narrow:
+                self.order_tools.grid(row=int(narrow), column=0 if narrow else 2, columnspan=3 if narrow else 1,
+                                      pady=(4, 0) if narrow else 0)
+
+        bar.bind("<Configure>", arrange, add="+")
+        self.order_tools.bind("<Map>", arrange, add="+")
+
+    def show_order(self, script: bool) -> None:
+        """Switch between the folder's numbered list and the operator's running order."""
+        self.view_switch.set(tr(self.SCRIPT if script else self.NUMBERED))
+        if script:
+            self.list_frame.grid_remove()
+            self.order.grid()
+            self.order_tools.grid()
+            self.order.show()
+        else:
+            self.order.active = False
+            self.order.grid_remove()
+            self.order_tools.grid_remove()
+            self.list_frame.grid()
+            if self._rows_stale:
+                self._build_rows()
+                self._highlight_selected()
+        self._refresh_order_tools()
+
+    def _refresh_order_tools(self) -> None:
+        state = "normal" if self.order.selected else "disabled"
+        for tool in self._entry_tools:
+            if tool.cget("state") != state:
+                tool.configure(state=state)
+
+    def _make_effects_strip(self) -> None:
+        """SFX that sound over the main cue; always present, so controls never move mid-show."""
+        strip = ctk.CTkFrame(self, fg_color=CATEGORY_TINTS[SFX], corner_radius=8)
+        strip.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
+        strip.columnconfigure(0, weight=1)
+        self.effects_var = tk.StringVar(self)
+        # One line only: a long name must not push the cue list up.
+        label(strip, textvariable=self.effects_var, size=12, width=80).grid(row=0, column=0, sticky="ew", padx=12, pady=6)
+        self.effects_slider = ctk.CTkSlider(strip, from_=0, to=100, width=110, command=self._effects_volume)
+        self.effects_slider.set(100)
+        self.effects_slider.grid(row=0, column=1, padx=4)
+        self.effects_stop = button(strip, text=tr("■ SFX 정지"), compact=True, command=self._stop_effects)
+        self.effects_stop.grid(row=0, column=2, padx=(4, 10), pady=6)
+        self._refresh_effects()
 
     @staticmethod
     def _transport_buttons(parent, run, *, width: int, fade_width: int | None = None) -> None:
@@ -523,15 +607,17 @@ class StageAudioFrame(ctk.CTkFrame):
         for directory in sorted({folder, *(path.parent for path in tracks)}):
             for name, data in self._read_directory_settings(directory).items():
                 overrides[(directory.relative_to(folder) / name).as_posix()] = data
-        if self.folder != folder:
+        opened = self.folder != folder
+        if opened:
             self._expanded_folders.clear()
             # Prepare this show now instead of finishing the previous one first.
             self._preparation.discard_pending()
-        unchanged = self.folder == folder and self.tracks == tracks and bool(self._rows)
+        unchanged = self.folder == folder and self.tracks == tracks and bool(self._rows) and not self._rows_stale
         self.folder, self.tracks, self.overrides = folder, tracks, overrides
         if self.selected not in tracks:
             self.selected = None
         self._pending = None
+        self._pending_effects.clear()
         self._show_folder_summary()
         for path in tracks:
             if path.suffix.lower() in AUDIO_EXTENSIONS:
@@ -540,11 +626,17 @@ class StageAudioFrame(ctk.CTkFrame):
             for path in tracks:
                 self._show_category(path)
         else:
-            self._build_rows()
+            self._rows_stale = True  # Drawn below, or when the operator returns to this view.
+        problem = self.order.load(folder, tracks)
+        # A show that has its own order opens with it; reloading keeps the chosen view.
+        self.show_order(self.order.customized if opened else self.order.active)
         self._highlight_selected()
+        if problem:
+            self._error(AppError(problem))
 
     def _build_rows(self) -> None:
         folder, tracks = self.folder, self.tracks
+        self._rows_stale = False
         for child in self.list_frame.winfo_children():
             child.destroy()
         self._rows.clear()
@@ -567,7 +659,9 @@ class StageAudioFrame(ctk.CTkFrame):
 
         def render(directory: Path, parent) -> None:
             for index, path in enumerate(grouped[directory]):
-                self._make_track_row(parent, index, path)
+                row, badge = self._make_track_row(parent, path)
+                row.grid(row=index, column=0, sticky="ew", pady=3)
+                self._rows[path], self._badges[path] = row, badge
             index = len(grouped[directory])
             for child in sorted(children[directory], key=lambda p: (p.name.casefold(), p.name)):
                 expanded = child in self._expanded_folders
@@ -587,39 +681,43 @@ class StageAudioFrame(ctk.CTkFrame):
 
         render(folder, self.list_frame)
 
-    def _make_track_row(self, parent, index: int, path: Path) -> None:
-        row = ctk.CTkFrame(parent, corner_radius=6)
-        row.grid(row=index, column=0, sticky="ew", pady=3)
-        row.columnconfigure(1, weight=1)
-        badge = CategoryBadge(row)
+    def _make_track_row(self, parent, path: Path, *, title: str = "",
+                        entry: OrderEntry | None = None) -> tuple[ctk.CTkFrame, CategoryBadge]:
+        """One cue's controls, in either view; the caller places the row."""
+        category = self.category(path)
+        row = ctk.CTkFrame(parent, corner_radius=6, fg_color=CATEGORY_TINTS[category])
+        row.columnconfigure(2, weight=1)
+        badge = CategoryBadge(row, category)
         badge.configure(command=lambda p=path, b=badge: ask_category(
             self, b.winfo_rootx(), b.winfo_rooty() + b.winfo_height(), lambda category: self._tag([p], category)))
-        badge.grid(row=0, column=0, padx=(8, 0), pady=10)
-        name = path.stem
+        badge.grid(row=0, column=1, padx=(8, 0), pady=10)
+        name = title or path.stem
         if path.suffix.lower() in VIDEO_EXTENSIONS:
             name = tr("영상 · {name}", name=name)
-        title = label(row, text=name, bold=True, wraplength=230, justify="left")
-        title.grid(row=0, column=1, sticky="ew", padx=(8, 4), pady=10)
+        name_label = label(row, text=name, bold=True, wraplength=230, justify="left")
+        name_label.grid(row=0, column=2, sticky="ew", padx=(8, 4), pady=10)
         tools = ctk.CTkFrame(row, fg_color="transparent")
-        tools.grid(row=0, column=2, sticky="e", padx=(0, 6), pady=8)
-        self._transport_buttons(tools, lambda action, p=path: self._run(action, p), width=28, fade_width=40)
+        tools.grid(row=0, column=3, sticky="e", padx=(0, 6), pady=8)
+        self._transport_buttons(tools, lambda action: self._run(action, path, entry), width=28, fade_width=40)
         # Everything beside the title keeps its size, so a long title wraps in what is left.
-        row.bind("<Configure>", lambda event: title.configure(wraplength=max(65, (
-            event.width - tools.winfo_reqwidth() - badge.winfo_reqwidth()) / self._get_widget_scaling() - 30)), add="+")
-        for widget in (row, title):
-            widget.bind("<Button-1>", lambda _event, p=path: self._select(p), add="+")
-            widget.bind("<Double-Button-1>", lambda _event, p=path: self._run("play", p), add="+")
-            widget.bind("<Button-3>", lambda event, p=path: self._context(event, p), add="+")
-        self._rows[path], self._badges[path] = row, badge
-        self._show_category(path)
+        handle = 50 if entry else 0
+        row.bind("<Configure>", lambda event: name_label.configure(wraplength=max(65, (
+            event.width - tools.winfo_reqwidth() - badge.winfo_reqwidth()) / self._get_widget_scaling() - 30 - handle)), add="+")
+        for widget in (row, name_label):
+            widget.bind("<Button-1>", lambda _event: self._select(path, entry), add="+")
+            widget.bind("<Double-Button-1>", lambda _event: self._run("play", path, entry), add="+")
+            widget.bind("<Button-3>", lambda event: self._context(event, path, entry), add="+")
+        return row, badge
 
     def category(self, path: Path) -> str | None:
-        return category_of(path, self.overrides.get(self._track_key(path)))
+        return category_of(path, self._track_entry(path))
 
     def _show_category(self, path: Path) -> None:
         category = self.category(path)
-        self._badges[path].set_category(category)
-        self._rows[path].configure(fg_color=CATEGORY_TINTS[category])
+        if path in self._badges and self._badges[path].category != category:
+            self._badges[path].set_category(category)
+            self._rows[path].configure(fg_color=CATEGORY_TINTS[category])
+        self.order.show_category(path)
 
     def _tag_folder(self, directory: Path, category: str | None) -> None:
         self._tag([path for path in self.tracks if path.is_relative_to(directory)], category)
@@ -644,8 +742,9 @@ class StageAudioFrame(ctk.CTkFrame):
             body.grid()
             header.configure(text=f"▼ {directory.name}")
 
-    def _select(self, path: Path) -> None:
+    def _select(self, path: Path, entry: OrderEntry | None = None) -> None:
         self.selected = path
+        self.order.follow(path, entry)
         for directory in reversed(path.parents):
             if directory in self._folder_groups and directory not in self._expanded_folders:
                 self._toggle_folder(directory)
@@ -656,26 +755,32 @@ class StageAudioFrame(ctk.CTkFrame):
         for path, row in self._rows.items():
             row.configure(border_width=2 if path == self.selected else 0, border_color=ACCENT)
 
-    def _context(self, event, path: Path) -> None:
-        self._select(path)
+    def _context(self, event, path: Path, entry: OrderEntry | None = None) -> None:
+        self._select(path, entry)
         menu = tk.Menu(self, tearoff=False)
         menu.add_command(label=tr("이 음원 설정"), command=lambda: self._settings_dialog(path))
         menu.add_separator()
         for text, category in ((tr("BGM 딱지"), BGM), (tr("SFX 딱지"), SFX), (tr("자동 (파일명·폴더 기준)"), None)):
             menu.add_command(label=text, command=lambda c=category: self._tag([path], c))
+        menu.add_separator()
+        if entry is not None:
+            self.order.add_menu_items(menu, entry)
+        else:
+            menu.add_command(label=tr("대본순 끝에 추가"), command=lambda: self.order.insert([path]))
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             menu.grab_release()
 
-    def track_settings(self, path: Path) -> TrackSettings:
+    def _track_entry(self, path: Path) -> dict | None:
         if self.folder and path.is_relative_to(self.folder):
-            values = self.overrides.get(self._track_key(path))
-        else:
-            # Playback can continue from a previous show after choosing a new
-            # folder. Its settings still belong to its actual source directory.
-            values = self._read_directory_settings(path.parent).get(path.name)
-        return TrackSettings.from_dict(values, self.defaults)
+            return self.overrides.get(self._track_key(path))
+        # Playback can continue from a previous show after choosing a new
+        # folder. Its settings still belong to its actual source directory.
+        return self._read_directory_settings(path.parent).get(path.name)
+
+    def track_settings(self, path: Path) -> TrackSettings:
+        return TrackSettings.from_dict(self._track_entry(path), self.defaults)
 
     def _read_directory_settings(self, directory: Path) -> dict[str, dict]:
         return read_directory_settings(directory, self.defaults)
@@ -792,9 +897,11 @@ class StageAudioFrame(ctk.CTkFrame):
             raise AppError(tr("음원 폴더에서 재생할 음원을 선택하세요."))
         self._perform(action, path, value)
 
-    def _run(self, action: str, path: Path | None = None) -> None:
+    def _run(self, action: str, path: Path | None = None, entry: OrderEntry | None = None) -> None:
         try:
             if path is not None:
+                if entry is not None:
+                    self._select(path, entry)
                 self._perform(action, path)
             else:
                 self.execute_cue(action)
@@ -805,6 +912,9 @@ class StageAudioFrame(ctk.CTkFrame):
         if action in {"volume", "seek"}:
             value = bounded_number(value, tr("볼륨") if action == "volume" else tr("재생 위치"), 0,
                                    100 if action == "volume" else float("inf"))
+        if self._is_effect(path):
+            self._perform_effect(action, path, value)
+            return
         if self._pending and action in {"stop", "pause"}:
             pending_path = self._pending[1]
             self._pending = None
@@ -853,6 +963,116 @@ class StageAudioFrame(ctk.CTkFrame):
             self.transport.set_volume(value)
         elif action == "seek":
             self.transport.seek(value)
+
+    def _is_effect(self, path: Path) -> bool:
+        """SFX get their own device; a cue already sounding keeps the one it has."""
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            return False
+        if path.resolve() in self._effects:
+            return True
+        if self.transport.path == path.resolve() and self.transport.state != "stopped":
+            return False
+        return self.category(path) == SFX
+
+    def _perform_effect(self, action: str, path: Path, value: float | None) -> None:
+        """Run an SFX over the main cue and the projector, without touching either."""
+        key = path.resolve()
+        transport = self._effects.get(key)
+        waiting = self._pending_effects.pop(key, None)
+        config = self.track_settings(path)
+        if action not in {"play", "fade_in"}:
+            if transport is None:
+                if waiting and action in {"stop", "pause"}:
+                    self._show_folder_summary(tr("재생 대기 취소"))
+                    return
+                raise AppError(tr("현재 재생 중인 음원이 아닙니다: {name}", name=path.name))
+        elif transport is None or transport.state != "paused":
+            prepared = self._preparation.cached(path, config.amplification)
+            if prepared is None:
+                self._pending_effects[key] = (action, value, config.amplification)
+                self._select(path)
+                self.folder_var.set(tr("음원 준비 중 · {name} (준비되면 재생합니다. ■로 취소)", name=path.name))
+                self._preparation.request(path, urgent=True, amplification=config.amplification)
+                return
+            if transport is None:
+                transport = self._new_effect()
+            transport.player.prepared_paths[key] = prepared
+        self._select(path)
+        try:
+            if action == "play":
+                resuming = transport.state == "paused"
+                if transport.state == "playing":
+                    transport.stop()  # Pressing an effect again strikes it again.
+                transport.play(path, None if resuming else config.default_volume)
+            elif action == "fade_in":
+                transport.play(path, config.fade_in_from)
+                transport.fade(config.fade_in_from, config.fade_in_to, config.fade_in_seconds)
+            elif action == "pause":
+                transport.pause()
+            elif action == "stop":
+                transport.stop()
+            elif action == "fade_out":
+                transport.fade(config.fade_out_from, config.fade_out_to, config.fade_out_seconds, stop_at_zero=True)
+            elif action == "volume":
+                transport.set_volume(value)
+            elif action == "seek":
+                transport.seek(value)
+        except (AppError, OSError):
+            if transport.path is None or key not in self._effects:  # It never started.
+                self._effects.pop(key, None)
+                transport.close()
+            raise
+        if transport.state == "stopped":
+            self._drop_effect(key)
+        else:
+            self._effects[key] = transport
+        self._refresh_effects()
+
+    def _new_effect(self) -> AudioTransport:
+        return AudioTransport(self, on_change=self._refresh_effects, on_error=self._error)
+
+    def _drop_effect(self, key: Path) -> None:
+        """Release an ended effect's device, and with it the file."""
+        transport = self._effects.pop(key, None)
+        if transport is not None:
+            transport.close()
+
+    def _stop_effects(self) -> None:
+        self._pending_effects.clear()
+        for key in list(self._effects):
+            self._drop_effect(key)
+        self._refresh_effects()
+
+    def _effects_volume(self, value: float) -> None:
+        for key, transport in list(self._effects.items()):
+            try:
+                transport.set_volume(value)
+            except AppError as exc:
+                self._drop_effect(key)
+                self._error(exc)
+
+    def _poll_effects(self) -> None:
+        for key, transport in list(self._effects.items()):
+            try:
+                if transport.state == "stopped" or (transport.state == "playing" and transport.player.mode() == "stopped"):
+                    self._drop_effect(key)
+                    self._refresh_effects()
+            except (AppError, OSError) as exc:
+                self._drop_effect(key)  # A failed device must not repeat its error.
+                self._refresh_effects()
+                self._error(exc)
+
+    def _refresh_effects(self) -> None:
+        if self._closed or not hasattr(self, "effects_stop"):
+            return
+        live = [(key, transport) for key, transport in self._effects.items() if transport.state != "stopped"]
+        names = [("Ⅱ " if transport.state == "paused" else "") + key.stem for key, transport in live]
+        self.effects_var.set("SFX · " + (", ".join(names) if names else tr("BGM과 함께 재생됩니다")))
+        state = "normal" if live else "disabled"
+        self.effects_stop.configure(state=state)
+        self.effects_slider.configure(state=state)
+        if live:
+            self.effects_slider.set(live[-1][1].volume)
 
     def _perform_video(self, action: str, path: Path, value: float | None) -> None:
         def start() -> None:
@@ -936,6 +1156,17 @@ class StageAudioFrame(ctk.CTkFrame):
                 return
             if prepared:
                 self.transport.player.prepared_paths[path] = prepared
+            waiting = self._pending_effects.get(path)
+            if waiting and waiting[2] == amplification:
+                del self._pending_effects[path]
+                if self.folder:
+                    self._show_folder_summary()
+                try:
+                    if error:
+                        raise AppError(error)
+                    self._perform(waiting[0], path, waiting[1])
+                except (AppError, OSError) as exc:
+                    self._error(exc)
             if self._pending and self._pending[1].resolve() == path and self._pending[3] == amplification:
                 action, pending_path, value, _gain = self._pending
                 self._pending = None
@@ -960,6 +1191,7 @@ class StageAudioFrame(ctk.CTkFrame):
             return
         try:
             self._drain_preparation()
+            self._poll_effects()
             self._poll_playback()
         except (AppError, OSError) as exc:
             # Close a failed device so repeated polling cannot produce a dialog loop.
@@ -992,6 +1224,7 @@ class StageAudioFrame(ctk.CTkFrame):
     def stop_all(self) -> None:
         """Unconditional mode-leave/installer transport stop, including pending GO."""
         self._pending = None
+        self._stop_effects()
         self.transport.stop()
         if self._video_active and self.on_video_action:
             self.on_video_action("stop", self._video_path, None)
@@ -1001,6 +1234,7 @@ class StageAudioFrame(ctk.CTkFrame):
 
     def release_files(self) -> None:
         """Let go of every source so that the editor can replace files."""
+        self._stop_effects()
         self.transport.close()
         self._preparation.discard_pending()
         self._refresh_transport()
@@ -1016,6 +1250,7 @@ class StageAudioFrame(ctk.CTkFrame):
                 except tk.TclError:
                     pass
         self._poll_id = self._seek_id = None
+        self._stop_effects()
         self.transport.close()
         self._pending = None
         self._preparation.close()

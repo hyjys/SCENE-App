@@ -1,17 +1,17 @@
-# SCENE App v1.0
+# SCENE App v1.1
 
-공연 음원과 영상을 준비하고 무대를 운영하는 Windows 10/11 x64 앱입니다. v1.0은 음파를 보며 자르는 **편집 모드**, BGM끼리·SFX끼리 **음파 크기 맞추기**, 색으로 구분하는 **BGM·SFX 딱지**를 추가했습니다.
+공연 음원과 영상을 준비하고 무대를 운영하는 Windows 10/11 x64 앱입니다. v1.1은 **BGM 위에 SFX를 겹쳐 재생**하고, 음원을 **대본 순서로 직접 배열**하거나 같은 음원을 여러 번 넣을 수 있습니다. **Word 대본의 댓글**을 읽어 이 순서를 자동으로 채우기도 합니다.
 
 [최신 릴리스](https://github.com/hyjys/SCENE-App/releases/latest) · [변경 기록](CHANGELOG.md) · [사용법](docs/SCENE-사용법.txt) · [English](docs/README.en.md)
 
 ## 설치와 실행
 
-릴리스의 `sceneapp-{version}-windows-x64-setup.exe`를 실행해 사용자 계정에 설치하거나, `scene-app.zip` 전체를 쓰기 가능한 폴더에 풀고 `sceneapp.exe`를 실행합니다. `ffmpeg.exe`와 `vendor/fluidsynth/`는 아래 위치에 둡니다. 배포본에는 Python, Deno, FluidSynth, 압축된 FluidR3 GM 사운드폰트와 문서·웹 라이브러리, 나눔고딕이 포함됩니다. 웹 패널에는 **Microsoft Edge WebView2 Runtime**이 필요합니다. 설치되어 있지 않으면 앱의 안내에 따라 [Microsoft 공식 다운로드 페이지](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)에서 설치하세요.
+릴리스의 `sceneapp-{version}-windows-x64-setup.exe`를 실행해 사용자 계정에 설치하거나, `scene-app.zip` 전체를 쓰기 가능한 폴더에 풀고 `sceneapp.exe`를 실행합니다. `vendor/ffmpeg/`와 `vendor/fluidsynth/`는 아래 위치에 둡니다. 배포본에는 Python, Deno, FluidSynth, 압축된 FluidR3 GM 사운드폰트와 문서·웹 라이브러리, 나눔고딕이 포함됩니다. 웹 패널에는 **Microsoft Edge WebView2 Runtime**이 필요합니다. 설치되어 있지 않으면 앱의 안내에 따라 [Microsoft 공식 다운로드 페이지](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)에서 설치하세요.
 
 ```text
 SCENE-App/
   sceneapp.exe
-  ffmpeg.exe
+  vendor/ffmpeg/                # FFmpeg(TAS-FFMPEG)와 DLL
   vendor/fluidsynth/            # FluidSynth, DLL, FluidR3_GM.sf3
   assets/fonts/
   licenses/
@@ -35,7 +35,7 @@ SCENE-App/
 
 번호 `7.5`, 제목 `전환`은 `bgm7.5_전환.mp3` 또는 `bgm7.5_전환.mp4`로 저장합니다. 번호는 소수점 제외 최대 12자리이며 `007.50`처럼 입력한 표기를 유지합니다. 같은 이름이 있으면 `(2)` 등을 붙입니다. 외부 파일 변환도 원본을 보존합니다. **SFX**를 고르면 `sfx7.5_전환.mp3`처럼 저장합니다.
 
-MP3는 오디오 전용 형식 중 최고 비트레이트를 선택해 **libmp3lame VBR 2**로 변환합니다. 영상 기본은 **H.264 libx264 / veryslow / CRF 20 + MP3 VBR 2**의 MP4입니다. 앱 설정에서 인코더·속도 프리셋을 바꿀 수 있으며 **Intel Quick Sync(h264_qsv) / NVIDIA NVENC(h264_nvenc)**도 제공합니다. GPU 인코딩에는 지원 장치와 드라이버가 필요합니다.
+MP3는 오디오 전용 형식 중 최고 비트레이트를 선택해 **libmp3lame VBR 2**로 변환합니다. 영상 기본은 **H.264 libx264 / veryslow / CRF 20 + MP3 VBR 2**의 MP4입니다. 앱 설정에서 인코더·속도 프리셋을 바꿀 수 있으며 **AMD AMF(h264_amf) / NVIDIA NVENC(h264_nvenc) / Intel Quick Sync(h264_qsv)**도 제공합니다. GPU 인코딩은 빠르지만 같은 화질에서 파일이 커질 수 있으며 지원 장치와 드라이버가 필요합니다.
 
 ### MIDI 미리듣기와 변환
 
@@ -84,6 +84,31 @@ MIDI를 선택하면 영상 저장 옵션이 꺼집니다. **MP3로 변환 + 저
 
 왼쪽에서 음원·영상을 모아 둔 폴더를 선택하면 **하위 폴더까지** 불러옵니다. 선택한 폴더에 바로 있는 파일을 먼저 표시하고, 오프닝·커튼콜 등 하위 폴더는 목록 맨 아래에 **알파벳순·가나다순**으로 묶어 표시합니다. 폴더 이름 옆 **삼각형(▶/▼)**을 눌러 펼치거나 접으며, 중첩된 하위 폴더도 같은 방식으로 탐색합니다. 각 폴더 안에서는 `bgm1`, `bgm2`, `bgm2.5`, `bgm10` 순으로 번호를 숫자로 정렬하며 영상도 같은 번호 체계를 사용합니다. 목록은 스크롤할 수 있습니다.
 
+### 번호순과 대본순
+
+목록 위에서 **번호순 / 대본순**을 전환합니다. **대본순**은 번호와 상관없이 공연에서 쓰는 순서대로 늘어놓는 목록입니다. 처음에는 번호순과 같고, 한 번이라도 바꾸면 그 순서를 저장해 다음에 폴더를 열 때 대본순으로 시작합니다.
+
+- 왼쪽 **≡ 번호**를 드래그하거나 **▲ / ▼**로 순서를 바꿉니다.
+- **한 번 더**는 선택한 음원을 바로 아래에 다시 넣습니다. **＋ 추가**로 폴더의 음원을 원하는 만큼 넣을 수 있습니다.
+- **빼기**는 목록에서만 지우며 음원 파일은 그대로 남습니다.
+- 우클릭 메뉴에서 **번호순으로 다시 채우기**와 **목록 비우기**를 선택합니다.
+- 대본의 GO로 재생하면 다음에 나올 같은 음원으로 선택이 옮겨 갑니다.
+
+순서는 선택한 폴더의 `.scene-order.json`에 저장합니다. 없어진 파일은 **파일 없음**으로 자리를 남겨 두고, 파일이 돌아오면 다시 연결합니다. 편집 모드에서 WAV를 MP3로 바꿔도 순서는 이어집니다.
+
+### Word 댓글로 대본순 채우기
+
+Google Docs 대본에 `BGM 1`, `효과음 천둥`처럼 댓글을 달아 두었다면 **파일 → 다운로드 → Microsoft Word(.docx)**로 내려받은 뒤 **대본순 → 댓글로 채우기**를 누릅니다. 오른쪽에 DOCX 대본이 열려 있으면 그 대본을, 아니면 고른 파일을 읽습니다.
+
+- 댓글에서 음원의 **번호**(`BGM 2.5`, `3번 브금`)나 **이름**(`비오는날 깔아주세요`)을 찾아, 댓글이 달린 문장의 순서대로 늘어놓습니다. 같은 음원이 다시 나오면 그만큼 반복합니다.
+- 번호가 겹치거나 폴더에 없는 음원은 자동으로 정하지 않습니다. 직접 골라야 들어갑니다.
+- `정지`, `페이드아웃`처럼 끄는 댓글은 체크를 꺼 두며, 음원 언급이 없는 댓글은 제외합니다.
+- 결과를 확인하고 **대본순에 적용**을 눌러야 바뀝니다. 직접 만든 순서가 있으면 바꾸기 전에 다시 묻습니다. 대본 파일은 수정하지 않습니다.
+
+### BGM과 SFX 함께 재생
+
+**SFX 딱지**가 붙은 음원은 BGM을 멈추지 않고 겹쳐 재생합니다. SFX끼리도 겹칠 수 있고, 재생 중인 SFX의 ▶를 다시 누르면 처음부터 재생합니다. 맨 아래 **SFX** 줄에서 볼륨을 조절하거나 **SFX 정지**로 모두 멈춥니다. 하단 현재 재생 영역과 대상을 비운 대본 큐는 BGM을 조작합니다. BGM과 딱지가 없는 음원, 영상은 이전처럼 한 번에 하나만 재생합니다.
+
 각 행과 하단 현재 재생 영역에서 **재생 / 일시정지 / 정지 / 오토 페이드인 / 오토 페이드아웃**을 조작합니다. 하단에는 재생 위치·전체 시간, 탐색 바와 볼륨이 있습니다. 앱의 재생 볼륨을 조절하며 Windows 전체 볼륨을 바꾸지 않습니다.
 
 기본 페이드인은 **3초, 0% → 100%**, 페이드아웃은 **3초, 100% → 0%**입니다. **앱 설정**에서 일반 재생 볼륨과 페이드 시간·시작·종료 볼륨의 전역 기본값을 정합니다. 음원을 우클릭하거나 **음원 설정**을 눌러 해당 파일만 다른 값을 지정합니다. **전역 기본값 사용**으로 개별 설정을 해제합니다. 파일별 **증폭**은 0~1000%이며 원본 파일은 바꾸지 않습니다.
@@ -126,7 +151,7 @@ SCENE BlackScreen 1.0의 화면 덮기 동작을 통합했으며 Epson PJ·DDC/C
 
 준비 모드 시작 시 최신 정식 릴리스를 확인하며 앱 설정에서 자동 확인을 끌 수 있습니다. 상단 **업데이트 확인 → 업데이트 다운로드 → 앱 종료 후 설치** 순서로 진행합니다. 무대 모드에서는 업데이트를 설치하지 않습니다. 다운로드를 취소할 수 있으며 실제 설치는 버튼을 눌렀을 때 시작합니다.
 
-업데이터는 `hyjys/SCENE-App`의 최신 정식 GitHub Release에서 다음 이름을 인식합니다. 태그는 `v1.0`과 같은 숫자 버전을 사용합니다.
+업데이터는 `hyjys/SCENE-App`의 최신 정식 GitHub Release에서 다음 이름을 인식합니다. 태그는 `v1.1`과 같은 숫자 버전을 사용합니다.
 
 - `sceneapp-{version}-windows-x64.exe`
 - `sceneapp-{version}-windows-x64-setup.exe` — 이 저장소의 Inno 출력
@@ -159,8 +184,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -BuildInstaller 
 .\.venv\Scripts\python.exe tools\verify_releases.py
 ```
 
-출력은 `sceneapp.exe`, `dist/scene-app.zip`, `dist/SCENE-App-v1.0-source.zip`과 SHA-256 파일입니다. `-BuildInstaller`는 `dist/sceneapp-1.0-windows-x64-setup.exe`와 SHA-256을 추가합니다. `-IncludeDependencySources`는 `third-party-python-sources-v1.0.zip`과 `third-party-midi-sources-v1.0.zip`을 만듭니다. 릴리스에는 바이너리와 해당 프로젝트·의존성 및 네이티브 구성요소의 대응 소스를 함께 제공하세요.
+출력은 `sceneapp.exe`, `dist/scene-app.zip`, `dist/SCENE-App-v1.1-source.zip`과 SHA-256 파일입니다. `-BuildInstaller`는 `dist/sceneapp-1.1-windows-x64-setup.exe`와 SHA-256을 추가합니다. `-IncludeDependencySources`는 `third-party-python-sources-v1.1.zip`, `third-party-midi-sources-v1.1.zip`과 FFmpeg 대응 소스 `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`(약 377MB)를 만듭니다. 릴리스에는 바이너리와 해당 프로젝트·의존성 및 네이티브 구성요소의 대응 소스를 함께 제공하세요.
 
 ## 라이선스와 소스
 
-Copyright (C) 2026 hyjys. 프로젝트 코드는 **GPL-3.0-or-later**입니다. PyMuPDF/MuPDF는 **AGPL-3.0** 조건으로 사용하며 결합 배포에는 해당 조건도 적용됩니다. 폰트·외부 구성요소는 각자의 라이선스를 유지합니다. 원문과 대응 소스·재빌드 안내는 [LICENSE](LICENSE), `licenses/`, [THIRD_PARTY_SOURCES.md](THIRD_PARTY_SOURCES.md)에 있습니다. 사용 권한이 있는 콘텐츠에 사용하세요.
+Copyright (C) 2026 hyjys. 프로젝트 코드는 v1.1부터 **AGPL-3.0-or-later**입니다. 함께 배포하는 PyMuPDF/MuPDF의 **AGPL-3.0**에 맞췄으며, v1.0까지의 릴리스는 GPL-3.0-or-later로 남습니다. 폰트·외부 구성요소는 각자의 라이선스를 유지합니다. 원문과 대응 소스·재빌드 안내는 [LICENSE](LICENSE), `licenses/`, [THIRD_PARTY_SOURCES.md](THIRD_PARTY_SOURCES.md)에 있습니다. 사용 권한이 있는 콘텐츠에 사용하세요.

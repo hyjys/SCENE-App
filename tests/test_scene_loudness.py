@@ -14,9 +14,9 @@ from backend import AppError, Cancelled
 import scene_library as library
 import scene_loudness as loudness
 from scene_loudness import Loudness, Track
+from support import FFMPEG
 
 set_language("ko")
-FFMPEG = Path(__file__).resolve().parents[1] / "ffmpeg.exe"
 
 
 def track(level, peak=-6.0, amplification=100):

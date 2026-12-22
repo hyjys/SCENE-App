@@ -1,8 +1,8 @@
-"""Fetch the pinned BtbN Windows FFmpeg build, checking both SHA-256 hashes.
+"""Fetch the pinned TAS-FFMPEG Windows build, checking every SHA-256 hash.
 
-Existing ffmpeg.exe files are verified and never silently overwritten. This
-downloads the binary directly from the upstream builder, with a versioned
-project-release mirror as fallback. ffmpeg.json records source provenance.
+The build is shared: ffmpeg.exe needs the DLLs beside it, so all of them live in
+vendor/ffmpeg together with their licence texts. Existing files are verified and
+never silently overwritten. vendor/ffmpeg.json records source provenance.
 """
 
 from __future__ import annotations
@@ -11,16 +11,16 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
-import urllib.error
 import urllib.request
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "vendor" / "ffmpeg.json"
+VENDOR = ROOT / "vendor"
+MANIFEST = VENDOR / "ffmpeg.json"
 
 
 def digest(path: Path) -> str:
@@ -28,58 +28,77 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_binary(path: Path, manifest: dict) -> None:
-    if path.stat().st_size != manifest["binary_bytes"]:
+def verify_file(path: Path, expected: dict) -> None:
+    if not path.is_file():
+        raise FileNotFoundError(f"FFmpeg file is missing: {path}")
+    if path.stat().st_size != expected["bytes"]:
         raise RuntimeError(f"FFmpeg size mismatch; leaving existing file unchanged: {path}")
     actual = digest(path)
-    if actual != manifest["binary_sha256"]:
+    if actual != expected["sha256"]:
         raise RuntimeError(f"FFmpeg SHA-256 mismatch ({actual}); leaving file unchanged: {path}")
 
 
+def download_archive(manifest: dict, destination: Path) -> None:
+    print(f"Downloading FFmpeg {manifest['version']} from TAS-FFMPEG...", flush=True)
+    request = urllib.request.Request(manifest["archive_url"], headers={"User-Agent": "SCENE-App-build"})
+    with urllib.request.urlopen(request, timeout=60) as response, destination.open("wb") as output:
+        shutil.copyfileobj(response, output, length=1024 * 1024)
+    if destination.stat().st_size != manifest["archive_bytes"]:
+        raise RuntimeError(f"FFmpeg archive size mismatch: {destination.stat().st_size} bytes")
+    actual = digest(destination)
+    if actual != manifest["archive_sha256"]:
+        raise RuntimeError(f"FFmpeg archive SHA-256 mismatch: {actual}")
+
+
+def extract(archive: zipfile.ZipFile, manifest: dict, staging: Path) -> list[str]:
+    """Copy the listed binaries and every licence notice; return their relative names."""
+    prefix = manifest["archive_root"] + "/"
+    members = {f"{prefix}bin/{name}": name for name in manifest["files"]}
+    for member in archive.namelist():
+        name = member.removeprefix(prefix)
+        if not member.endswith("/") and name.startswith(tuple(manifest["notices"])):
+            if ".." in PurePosixPath(name).parts:
+                raise RuntimeError(f"Unsafe FFmpeg archive member: {member}")
+            members[member] = name
+    for member, name in members.items():
+        target = staging / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(member) as source, target.open("wb") as output:
+            shutil.copyfileobj(source, output, length=1024 * 1024)
+    return list(members.values())
+
+
 def fetch(destination: Path, manifest: dict, *, verify_only: bool = False) -> None:
-    if destination.exists():
-        verify_binary(destination, manifest)
-        print(f"Verified FFmpeg {manifest['version']}: {destination}", flush=True)
-        return
-    if verify_only:
-        raise FileNotFoundError(f"FFmpeg is missing: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="ffmpeg-download-", dir=destination.parent) as temporary:
-        temporary_root = Path(temporary)
-        archive_path = temporary_root / "ffmpeg.zip"
-        print(f"Downloading FFmpeg {manifest['version']} from its upstream builder...", flush=True)
-        urls = [manifest["archive_url"]]
-        if manifest.get("archive_fallback_url"):
-            urls.append(manifest["archive_fallback_url"])
-        for index, url in enumerate(urls):
-            try:
-                request = urllib.request.Request(url, headers={"User-Agent": "SCENE-App-v0.3"})
-                with urllib.request.urlopen(request, timeout=60) as response, archive_path.open("wb") as output:
-                    shutil.copyfileobj(response, output, length=1024 * 1024)
-                actual = digest(archive_path)
-                if actual != manifest["archive_sha256"]:
-                    raise RuntimeError(f"FFmpeg archive SHA-256 mismatch: {actual}")
-                break
-            except (OSError, urllib.error.URLError):
-                if index == len(urls) - 1:
-                    raise
-                print("Upstream archive unavailable; trying the versioned release mirror...", flush=True)
-        binary_path = temporary_root / "ffmpeg.exe"
-        with zipfile.ZipFile(archive_path) as archive:
-            with archive.open(manifest["archive_member"]) as source, binary_path.open("wb") as output:
-                shutil.copyfileobj(source, output, length=1024 * 1024)
-        verify_binary(binary_path, manifest)
-        # Do not overwrite a file created by another process during the download.
-        if destination.exists():
-            verify_binary(destination, manifest)
-        else:
-            os.rename(binary_path, destination)
-        print(f"Verified and installed FFmpeg {manifest['version']}: {destination}", flush=True)
+    for name, expected in manifest["files"].items():
+        if verify_only or (destination / name).exists():
+            verify_file(destination / name, expected)
+    complete = (all((destination / name).exists() for name in manifest["files"])
+                and all((destination / name).exists() for name in manifest["notices"]))
+    if not complete:
+        if verify_only:
+            raise FileNotFoundError(f"FFmpeg licence notices are missing: {destination}")
+        destination.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ffmpeg-download-", dir=destination.parent) as temporary:
+            staging = Path(temporary) / "files"
+            download_archive(manifest, Path(temporary) / "ffmpeg.zip")
+            with zipfile.ZipFile(Path(temporary) / "ffmpeg.zip") as archive:
+                names = extract(archive, manifest, staging)
+            for name, expected in manifest["files"].items():
+                verify_file(staging / name, expected)
+            for name in names:
+                target = destination / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.rename(staging / name, target)
+                except FileExistsError:
+                    if name in manifest["files"]:  # Created by another process during the download.
+                        verify_file(target, manifest["files"][name])
+    print(f"Verified FFmpeg {manifest['version']}: {destination}", flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "ffmpeg.exe")
+    parser.add_argument("--output", type=Path, default=VENDOR / "ffmpeg")
     parser.add_argument("--verify-only", action="store_true", help="Verify without downloading")
     args = parser.parse_args()
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))

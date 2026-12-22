@@ -12,7 +12,7 @@ import customtkinter as ctk
 from ui_translations import tr
 
 
-VERSION = "1.0"
+VERSION = "1.1"
 FONT_FAMILY = "NanumGothic"
 BACKGROUND = "#f3f6fa"
 TEXT = "#17253d"

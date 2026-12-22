@@ -21,7 +21,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.0"
+VERSION = "1.1"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VARIANTS = {
     "scene": ("scene-app.zip", "SCENE-App", "sceneapp.exe"),
@@ -146,7 +146,7 @@ def verify_archive(variant: str, work_dir: Path) -> tuple[Path, dict]:
     manifest = json.loads((app_root / "manifest.json").read_text(encoding="utf-8"))
     require(manifest["variant"] == variant and manifest["executable"] == executable,
             f"Incorrect variant manifest: {source}")
-    required = {executable, "ffmpeg.exe", "LICENSE", "THIRD_PARTY_SOURCES.md", "licenses/DENO-LICENSE.txt",
+    required = {executable, "vendor/ffmpeg/ffmpeg.exe", "vendor/ffmpeg/avcodec-63.dll", "licenses/FFmpeg/LICENSING.md", "LICENSE", "THIRD_PARTY_SOURCES.md", "licenses/DENO-LICENSE.txt",
                 "licenses/CTkPDFViewer-LICENSE.txt", "licenses/WEBVIEW-LICENSE.txt",
                 "vendor/fluidsynth.json", "vendor/fluidsynth/fluidsynth.exe", "vendor/fluidsynth/FluidR3_GM.sf3",
                 "assets/fonts/NanumGothic-Regular.ttf", "assets/fonts/NanumGothic-Bold.ttf", "assets/fonts/OFL.txt"}
@@ -209,13 +209,13 @@ def frozen_check(executable: Path, arguments: list[str], report_path: Path,
 
 def verify_mp3(path: Path, app_root: Path, environment: dict[str, str]) -> dict:
     require(path.is_file() and path.stat().st_size > 0, f"No MP3 output: {path}")
-    result = run([str(app_root / "ffmpeg.exe"), "-hide_banner", "-i", str(path)],
+    result = run([str(app_root / "vendor" / "ffmpeg" / "ffmpeg.exe"), "-hide_banner", "-i", str(path)],
                  cwd=app_root, environment=environment, timeout=20, check=False)
     streams = re.findall(r"^\s*Stream #.*$", result.stderr, re.MULTILINE)
     require(sum("Audio: mp3" in stream for stream in streams) == 1,
             f"Expected one MP3 audio stream: {path}\n{result.stderr}")
     require(not any("Video:" in stream for stream in streams), f"Unexpected video stream: {path}")
-    run([str(app_root / "ffmpeg.exe"), "-hide_banner", "-loglevel", "error", "-nostdin",
+    run([str(app_root / "vendor" / "ffmpeg" / "ffmpeg.exe"), "-hide_banner", "-loglevel", "error", "-nostdin",
          "-i", str(path), "-map", "0:a:0", "-f", "null", "-"],
         cwd=app_root, environment=environment, timeout=20)
     return {"path": str(path), "bytes": path.stat().st_size, "sha256": sha256(path), "streams": streams}
@@ -241,7 +241,7 @@ def verify_midi_workflow(app_root: Path, fixtures: Path, work_dir: Path, environ
             f"Incorrect MIDI cue filename: {output}")
     require(sha256(midi) == original_sha, "MIDI source file was modified")
     media = verify_mp3(output, app_root, environment)
-    result = run([str(app_root / "ffmpeg.exe"), "-hide_banner", "-nostdin", "-i", str(output),
+    result = run([str(app_root / "vendor" / "ffmpeg" / "ffmpeg.exe"), "-hide_banner", "-nostdin", "-i", str(output),
                   "-af", "volumedetect", "-f", "null", "-"],
                  cwd=app_root, environment=environment, timeout=20)
     peak = re.search(r"max_volume:\s+(-?\d+(?:\.\d+)?) dB", result.stderr)
@@ -253,7 +253,7 @@ def verify_scene_workflows(app_root: Path, work_dir: Path, environment: dict[str
     fixtures = work_dir / "fixtures"
     fixtures.mkdir()
     wav = fixtures / "외부 원본.wav"
-    ffmpeg = str(app_root / "ffmpeg.exe")
+    ffmpeg = str(app_root / "vendor" / "ffmpeg" / "ffmpeg.exe")
     executable = app_root / "sceneapp.exe"
     run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i",
          "sine=frequency=440:sample_rate=44100", "-t", "0.8", str(wav)],

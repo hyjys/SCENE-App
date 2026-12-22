@@ -1,12 +1,12 @@
-# SCENE App v1.0
+# SCENE App v1.1
 
-A Windows 10/11 x64 application for preparing show audio and video and running it on stage. Version 1.0 adds an **Edit mode** with a waveform cut editor, loudness matching within BGM and within SFX, and color-coded BGM/SFX tags.
+A Windows 10/11 x64 application for preparing show audio and video and running it on stage. Version 1.1 plays **SFX over the BGM**, lets you arrange cues in **script order** and list one more than once, and can fill that order from the **comments of a Word script**.
 
-Run `sceneapp-{version}-windows-x64-setup.exe`, or extract all of `scene-app.zip` to a writable folder and run `sceneapp.exe`. Keep `ffmpeg.exe` and `vendor/fluidsynth/` beside the app. The distribution includes Python, Deno, FluidSynth, the compressed FluidR3 GM SoundFont, fonts and viewer libraries. Web panels require **Microsoft Edge WebView2 Runtime**. If it is missing, follow the application's guidance to the [official Microsoft download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section).
+Run `sceneapp-{version}-windows-x64-setup.exe`, or extract all of `scene-app.zip` to a writable folder and run `sceneapp.exe`. Keep `vendor/ffmpeg/` and `vendor/fluidsynth/` beside the app. The distribution includes Python, Deno, FluidSynth, the compressed FluidR3 GM SoundFont, fonts and viewer libraries. Web panels require **Microsoft Edge WebView2 Runtime**. If it is missing, follow the application's guidance to the [official Microsoft download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section).
 
 ## Preparation mode
 
-Enter a cue number and title, then download a URL or convert a local file. MP3 is the default; enable the video toggle for MP4. Audio selects the highest-bitrate audio-only format and uses libmp3lame VBR 2. Video defaults to H.264 libx264, veryslow, CRF 20, with MP3 VBR 2. Global settings offer Intel Quick Sync and NVIDIA NVENC; compatible hardware and drivers are required.
+Enter a cue number and title, then download a URL or convert a local file. MP3 is the default; enable the video toggle for MP4. Audio selects the highest-bitrate audio-only format and uses libmp3lame VBR 2. Video defaults to H.264 libx264, veryslow, CRF 20, with MP3 VBR 2. Global settings offer AMD AMF, NVIDIA NVENC and Intel Quick Sync; they are fast but can produce larger files, and need compatible hardware and drivers.
 
 To audition a `.mid` or `.midi` file, choose it in **Convert a file to MP3** and click **Preview with FluidR3**. You can preview before entering a cue number or title. Click **Cancel preview** while it is preparing or **Stop preview** during playback. Changing the file, switching modes or starting conversion stops playback.
 
@@ -33,6 +33,12 @@ Results are MP3 with the same **libmp3lame VBR 2** settings as Preparation mode,
 ## Stage mode
 
 Stage mode opens a maximized window. The left half loads audio and video from the selected folder **and its subfolders**. Files directly in the selected folder appear first. Subfolders appear below them in alphabetical/Korean name order; click **▶/▼** beside a folder name to expand or collapse it. Nested folders work the same way. Files within each folder use numeric cue order: bgm1, bgm2, bgm2.5, bgm10. Audio and video share the BGM numbering scheme. Each row and the current-track area provide play, pause, stop and fades. The current-track area includes seeking, elapsed/total time and volume.
+
+**Script order.** Switch between **By number** and **Script order** above the list. Script order starts as the numbered list; drag **≡** or use ▲/▼ to move a cue, **Repeat** to list it again below, **+ Add** to insert cues from the folder, and **Remove** to take one off the list without touching the file. The order is saved in `.scene-order.json` in the selected folder, and a folder that has one opens with it. A missing file keeps its place, and an order survives converting a WAV to MP3 in Edit mode.
+
+**From comments.** If the script carries Google Docs comments such as `BGM 1` or `SFX thunder`, download it as Microsoft Word (.docx) and choose **Script order → From comments**. The open DOCX script, or one you pick, is searched for cue numbers and names, and cues are listed in the order of the sentences they are attached to. Ambiguous or unknown cues wait for your choice, comments that stop a cue are left unticked, and nothing changes until you apply the result. The script is not modified.
+
+**SFX over BGM.** Cues tagged **SFX** play without stopping the BGM and can overlap each other; pressing play again restarts one. The SFX strip at the bottom sets their volume and stops them all. The current-track area, and script cues without a target, control the BGM. BGM, untagged cues and video still play one at a time.
 
 Default fades are three seconds, 0→100% in and 100→0% out. Global settings define normal volume and fade duration/start/end levels. Right-click a file or use its settings button for overrides; restore global defaults to remove overrides. `.scene-audio.json` in the writable media folder stores them. Application volume does not change the system mixer.
 
@@ -62,16 +68,16 @@ Global configuration is `%APPDATA%\SCENE App\settings.json`; imported Google scr
 
 Preparation mode can check GitHub's latest stable release on startup; disable this in settings if desired. The header offers check, download and an explicit close-and-install step. Update installation is blocked in stage mode. Downloads can be cancelled and installation never begins merely from a release check.
 
-The updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v1.0` and upload the matching Inno installer manually. The official release location, declared size and available SHA-256 are checked.
+The updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v1.1` and upload the matching Inno installer manually. The official release location, declared size and available SHA-256 are checked.
 
 `installer/sceneapp.iss` is based on the supplied v0.3 script and preserves AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, lzma2/ultra64 maximum compression, solid compression and separate LZMA process/thread settings.
 
 ## Build and sources
 
-Use Windows x64, Python 3.15.3 and pinned `requirements-build.txt`/`requirements-lock.txt`. See the main README for setup. `build.ps1` builds the EXE, portable ZIP and `dist/SCENE-App-v1.0-source.zip`. `build.ps1 -BuildInstaller` also compiles `dist/sceneapp-1.0-windows-x64-setup.exe` using Inno Setup 7 or newer. Use `-InnoCompiler` to supply an explicit compiler path. `-IncludeDependencySources` adds `third-party-python-sources-v1.0.zip` and `third-party-midi-sources-v1.0.zip`. Artifacts have SHA-256 files.
+Use Windows x64, Python 3.15.3 and pinned `requirements-build.txt`/`requirements-lock.txt`. See the main README for setup. `build.ps1` builds the EXE, portable ZIP and `dist/SCENE-App-v1.1-source.zip`. `build.ps1 -BuildInstaller` also compiles `dist/sceneapp-1.1-windows-x64-setup.exe` using Inno Setup 7 or newer. Use `-InnoCompiler` to supply an explicit compiler path. `-IncludeDependencySources` adds `third-party-python-sources-v1.1.zip`, `third-party-midi-sources-v1.1.zip` and FFmpeg's `tas-ffmpeg-9.0.2-corresponding-source.tar.xz` (about 377 MB). Artifacts have SHA-256 files.
 
 Run `python -m unittest discover -s tests -v` and `python tools/verify_releases.py` in the build environment. Publish corresponding project, dependency and native-component sources beside the release.
 
-Project code is GPL-3.0-or-later. PyMuPDF/MuPDF are used under AGPL-3.0 and their conditions also apply to the combined distribution. Fonts and dependencies retain their licenses. See LICENSE, licenses/, assets/fonts/OFL.txt and THIRD_PARTY_SOURCES.md.
+From v1.1, project code is AGPL-3.0-or-later, matching the bundled PyMuPDF/MuPDF (AGPL-3.0). Releases up to v1.0 remain GPL-3.0-or-later. Fonts and dependencies retain their licenses. See LICENSE, licenses/, assets/fonts/OFL.txt and THIRD_PARTY_SOURCES.md.
 
 [Releases](https://github.com/hyjys/SCENE-App/releases/latest) · [Project](https://github.com/hyjys/SCENE-App)

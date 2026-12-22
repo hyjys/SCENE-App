@@ -15,6 +15,7 @@ import uuid
 from i18n import set_language
 import backend
 import scene_video as video
+from support import FFMPEG, link_ffmpeg
 
 # Messages are asserted in Korean, whatever language Windows displays.
 set_language("ko")
@@ -140,30 +141,34 @@ class VideoSelectionTests(unittest.TestCase):
             self.assertEqual(command[command.index("-q:a") + 1], "2")
             self.assertIn("0:a:0?", command)
             self.assertIn("+faststart", command)
-            for encoder in ("h264_nvenc", "h264_qsv"):
+            for encoder in ("h264_amf", "h264_nvenc", "h264_qsv"):
                 gpu = video.video_command(Path("source.mp4"), Path("audio.m4a"), Path("out.mp4"),
                                           {"video_encoder": encoder})
                 self.assertEqual(gpu[gpu.index("-c:v") + 1], encoder)
                 self.assertIn("1:a:0", gpu)
                 self.assertNotIn("-crf", gpu)
+            for preset, quality in (("veryslow", "quality"), ("fast", "balanced")):
+                amf = video.video_command(Path("source.mp4"), None, Path("out.mp4"),
+                                          {"video_encoder": "h264_amf", "video_preset": preset})
+                self.assertEqual(amf[amf.index("-quality") + 1], quality)
+                self.assertNotIn("-preset", amf)
 
 
 class VideoConversionIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not (ROOT / "ffmpeg.exe").is_file():
-            raise unittest.SkipTest("Adjacent FFmpeg is required")
+        if not FFMPEG.is_file():
+            raise unittest.SkipTest("Bundled FFmpeg is required")
         TEST_ROOT.mkdir(exist_ok=True)
         cls.workspace = TEST_ROOT / ("video-" + uuid.uuid4().hex)
         cls.workspace.mkdir()
         cls.directory_patch = None
         try:
-            os.link(ROOT / "ffmpeg.exe", cls.workspace / "ffmpeg.exe")
+            cls.ffmpeg = str(link_ffmpeg(cls.workspace))
             cls.fixtures = cls.workspace / "fixtures"
             cls.fixtures.mkdir()
             cls.source = cls.fixtures / "외부 원본 영상.mkv"
             cls.silent = cls.fixtures / "무음 영상.mkv"
-            cls.ffmpeg = str(cls.workspace / "ffmpeg.exe")
             cls.run_ffmpeg(["-f", "lavfi", "-i", "testsrc=size=65x49:rate=10",
                             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
                             "-t", "0.4", "-c:v", "ffv1", "-c:a", "pcm_s16le", str(cls.source)])
@@ -219,6 +224,20 @@ class VideoConversionIntegrationTests(unittest.TestCase):
         self.assertEqual(runner.progress_duration, None)
         self.run_ffmpeg(["-i", str(output), "-f", "null", "-"])
         self.assert_source_preserved()
+
+    def test_amf_encodes_the_same_h264_mp3_format_on_amd_graphics(self):
+        probe = self.run_ffmpeg(["-f", "lavfi", "-i", "color=s=256x144:d=0.2", "-c:v", "h264_amf", "-f", "null", "-"], check=False)
+        if probe.returncode:
+            self.skipTest("No AMD graphics driver with AMF")
+        # AMF hardware refuses frames below 128 pixels; an odd size still needs the padding.
+        source = self.fixtures / "라데온 원본.mkv"
+        self.run_ffmpeg(["-f", "lavfi", "-i", "testsrc=size=257x145:rate=10", "-f", "lavfi", "-i", "sine=frequency=440",
+                         "-t", "0.4", "-c:v", "ffv1", "-c:a", "pcm_s16le", str(source)])
+        output = video.convert_scene_video(source, "9", "라데온", RecordingRunner(), {"video_encoder": "h264_amf"})
+        streams = self.inspect(output)
+        self.assertTrue(any("Video: h264" in row and "258x146" in row for row in streams), streams)
+        self.assertTrue(any("Audio: mp3" in row for row in streams))
+        self.run_ffmpeg(["-i", str(output), "-f", "null", "-"])
 
     def test_silent_source_remains_video_without_fabricated_audio(self):
         output = video.convert_scene_video(self.silent, "2", "무음", RecordingRunner(), {})

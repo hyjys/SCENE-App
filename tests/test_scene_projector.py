@@ -14,6 +14,7 @@ from backend import AppError
 from scene_blackscreen import Monitor
 from scene_projector import ProjectorController, _DecodeJob, _Session, _decode, _prepare, _cleanup, _duration
 from tests.test_scene_audio import FakePlayer, Scheduler
+from support import FFMPEG
 
 # Messages are asserted in Korean, whatever language Windows displays.
 set_language("ko")
@@ -157,13 +158,12 @@ class ProjectorTimingTests(unittest.TestCase):
                 self.controller.set_volume(value)
 
 
-@unittest.skipUnless((Path(__file__).resolve().parents[1] / "ffmpeg.exe").is_file(), "Bundled FFmpeg required")
+@unittest.skipUnless(FFMPEG.is_file(), "Bundled FFmpeg required")
 class ProjectorDecoderTests(unittest.TestCase):
     def test_real_silent_video_and_seek_decode_preserve_source_and_frame_size(self):
-        executable = Path(__file__).resolve().parents[1] / "ffmpeg.exe"
         with tempfile.TemporaryDirectory(prefix="scene-projector-source-") as directory:
             source = Path(directory) / "bgm2_무음 영상.mp4"
-            subprocess.run([str(executable), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+            subprocess.run([str(FFMPEG), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                             "color=c=blue:s=64x48:r=25:d=0.4", "-c:v", "libx264", "-preset", "ultrafast", str(source)],
                            check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             original = source.read_bytes()

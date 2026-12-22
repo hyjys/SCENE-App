@@ -19,6 +19,7 @@ from backend import AppError
 import scene_cache
 from scene_audio import AudioPreparation, AudioTransport, MciPlayer, StageAudioFrame, TrackSettings, cue_number, cue_sort_key, format_time, list_media
 from ui_theme import prepare_ui
+from support import FFMPEG
 
 # Messages are asserted in Korean, whatever language Windows displays.
 set_language("ko")
@@ -288,6 +289,10 @@ class FrameCueTests(unittest.TestCase):
         self.frame._video_active = False
         self.frame._video_path = None
         self.frame._pending = None
+        self.frame._effects, self.frame._pending_effects = {}, {}
+        self.frame._closed = False
+        self.frame._error = Mock()
+        self.frame.after = Mock()
         self.frame._select = Mock()
         self.frame._refresh_transport = Mock()
         self.frame.folder_var = Mock()
@@ -361,6 +366,118 @@ class FrameCueTests(unittest.TestCase):
         self.frame.on_video_action.assert_called_with("play", self.video, None)
 
 
+class EffectTests(FrameCueTests):
+    """SFX sound over the main cue. Inherits the rules that must hold for BGM."""
+
+    def setUp(self):
+        super().setUp()
+        self.door = Path("sfx1_문.mp3").resolve()
+        self.thunder = Path("sfx2_천둥.mp3").resolve()
+        self.frame.tracks += [self.door, self.thunder]
+        self.players = []
+
+        def new_effect():
+            self.players.append(FakePlayer())
+            return AudioTransport(self.scheduler, self.players[-1], clock=lambda: self.scheduler.time)
+
+        self.frame._new_effect = new_effect
+
+    def test_effects_overlap_each_other_and_leave_bgm_alone(self):
+        self.frame.execute_cue("play", "1")
+        self.frame.execute_cue("volume", "1", 60)
+        self.frame.execute_cue("play", "sfx1")
+        self.frame.execute_cue("play", "sfx2")
+        self.assertEqual([p.state for p in (self.player, *self.players)], ["playing"] * 3)
+        self.assertEqual((self.player.path, self.player.volume), (self.first, 60))
+        self.frame.execute_cue("volume", "sfx2", 20)
+        self.frame.execute_cue("stop", "sfx1")
+        self.assertEqual(list(self.frame._effects), [self.thunder])
+        self.assertIsNone(self.players[0].path)  # Its device and file are released.
+        self.assertEqual((self.player.state, self.player.volume, self.players[1].volume), ("playing", 60, 20))
+        # Changing the main cue does not cut an effect, and an untargeted stop means the main cue.
+        self.frame.execute_cue("play", "2")
+        self.frame.execute_cue("stop")
+        self.assertEqual((self.player.state, self.players[1].state), ("stopped", "playing"))
+
+    def test_an_effect_restarts_when_pressed_again_but_resumes_after_pause(self):
+        self.frame.execute_cue("play", "sfx1")
+        self.players[0].point = 7
+        self.frame.execute_cue("play", "sfx1")
+        self.assertEqual((len(self.players), self.players[0].point), (1, 0))
+        self.players[0].point = 7
+        self.frame.execute_cue("volume", "sfx1", 30)
+        self.frame.execute_cue("pause", "sfx1")
+        self.frame.execute_cue("play", "sfx1")
+        self.assertEqual((self.players[0].point, self.players[0].volume, self.players[0].state), (7, 30, "playing"))
+
+    def test_effect_fades_run_independently_and_end_by_releasing_the_device(self):
+        self.frame.execute_cue("play", "1")
+        self.frame.execute_cue("fade_out", "1")
+        self.frame.execute_cue("play", "sfx1")
+        self.frame.execute_cue("fade_out", "sfx1")
+        self.scheduler.advance(1.5)
+        self.assertAlmostEqual(self.player.volume, 50, delta=2)
+        self.assertAlmostEqual(self.players[0].volume, 50, delta=2)
+        self.scheduler.advance(2)
+        self.frame._poll_effects()
+        self.assertEqual(self.frame._effects, {})
+        self.assertIsNone(self.players[0].path)
+
+    def test_an_effect_that_ends_by_itself_is_dropped_and_a_broken_one_reports_once(self):
+        self.frame.execute_cue("play", "sfx1")
+        self.frame.execute_cue("play", "sfx2")
+        self.players[0].state = "stopped"
+        self.players[1].mode = Mock(side_effect=AppError("장치 오류"))
+        self.frame._poll_effects()
+        self.frame._poll_effects()
+        self.assertEqual(self.frame._effects, {})
+        self.frame._error.assert_called_once()
+
+    def test_waiting_effects_and_waiting_bgm_do_not_cancel_each_other(self):
+        self.frame._preparation.cached.side_effect = lambda path, amplification=100: None
+        self.frame._preparation.events = queue.Queue()
+        for target in ("1", "sfx1", "sfx2"):
+            self.frame.execute_cue("play", target)
+        self.assertEqual(self.frame._pending[1], self.first)
+        self.assertEqual(set(self.frame._pending_effects), {self.door, self.thunder})
+        self.frame.execute_cue("stop", "sfx2")
+        self.assertEqual(set(self.frame._pending_effects), {self.door})
+        self.frame._preparation.cached.side_effect = lambda path, amplification=100: path
+        for path in (self.door, self.first, self.thunder):
+            self.frame._preparation.events.put((path, 100, path, ""))
+        self.frame._drain_preparation()
+        self.assertEqual((self.player.state, self.players[0].state, len(self.players)), ("playing", "playing", 1))
+
+    def test_controls_of_a_silent_effect_are_refused_and_a_failed_open_leaves_nothing(self):
+        with self.assertRaisesRegex(AppError, "현재 재생"):
+            self.frame.execute_cue("fade_out", "sfx1")
+        with patch.object(FakePlayer, "open", side_effect=AppError("열기 실패")), self.assertRaisesRegex(AppError, "열기 실패"):
+            self.frame.execute_cue("play", "sfx1")
+        self.assertEqual(self.frame._effects, {})
+        with patch.object(FakePlayer, "set_volume", side_effect=AppError("볼륨 실패")), self.assertRaisesRegex(AppError, "볼륨 실패"):
+            self.frame.execute_cue("play", "sfx1")
+        self.assertEqual(self.frame._effects, {})
+        self.assertIsNone(self.players[-1].path)  # Opened, then released again.
+
+    def test_retagging_keeps_controls_on_the_sound_already_playing(self):
+        self.frame.execute_cue("play", "1")
+        self.frame.overrides = {self.first.name: {"category": "sfx"}}
+        self.frame.folder = self.first.parent
+        self.frame.execute_cue("pause", "1")
+        self.assertEqual(self.player.state, "paused")
+        self.frame.execute_cue("stop", "1")
+        self.frame.execute_cue("play", "1")
+        self.assertEqual(list(self.frame._effects), [self.first])
+
+    def test_stop_all_silences_effects_and_video_does_not(self):
+        self.frame.execute_cue("play", "sfx1")
+        self.frame.execute_cue("play", "3")
+        self.assertEqual(self.players[0].state, "playing")
+        self.frame.stop_all()
+        self.assertEqual(self.frame._effects, {})
+        self.assertIsNone(self.players[0].path)
+
+
 class FolderFrameTests(unittest.TestCase):
     """Exercise real Tk group controls without opening audio devices or workers."""
 
@@ -381,6 +498,7 @@ class FolderFrameTests(unittest.TestCase):
         self.frame = StageAudioFrame(self.root, {})
         self.frame.pack(fill="both", expand=True)
         self.frame.transport = AudioTransport(self.frame, FakePlayer(), on_change=self.frame._refresh_transport)
+        self.frame._new_effect = lambda: AudioTransport(self.frame, FakePlayer(), on_change=self.frame._refresh_effects)
         self.addCleanup(self._cleanup)
 
     def _cleanup(self):
@@ -462,6 +580,7 @@ class FolderFrameTests(unittest.TestCase):
     def test_playing_a_hidden_nested_cue_reveals_it_and_collapse_does_not_stop_it(self):
         nested = self.make_file("오프닝/효과음/bgm1_start.wav")
         self.frame.load_folder(self.folder)
+        self.frame._tag([nested], "bgm")
         self.frame.execute_cue("play", "오프닝/효과음/bgm1_start.wav")
         self.assertEqual(self.frame.transport.player.path, nested)
         self.assertEqual(self.frame.selected, nested)
@@ -508,6 +627,143 @@ class FolderFrameTests(unittest.TestCase):
         self.frame.load_folder(self.folder)
         self.assertEqual([self.frame.track_settings(path).default_volume for path in (main, opening, curtain)],
                          [20, 100, 60])
+
+    def order_names(self):
+        return [entry.key for entry in self.frame.order.entries]
+
+    def saved_order(self):
+        return json.loads((self.folder / ".scene-order.json").read_text(encoding="utf-8"))["cues"]
+
+    def test_script_order_follows_numbers_until_changed_and_then_survives_reopening(self):
+        for name in ("bgm1_a.wav", "bgm2_b.wav", "커튼콜/sfx1_c.wav"):
+            self.make_file(name)
+        self.frame.load_folder(self.folder)
+        order = self.frame.order
+        self.assertFalse(order.active)
+        self.frame.show_order(True)
+        self.assertFalse(self.frame.list_frame.grid_info())
+        self.assertEqual(self.order_names(), ["bgm1_a.wav", "bgm2_b.wav", "커튼콜/sfx1_c.wav"])
+        self.assertFalse((self.folder / ".scene-order.json").exists())  # Looking changes nothing.
+        order.move(order.entries[2], 0)
+        order.select(order.entries[1])
+        order.duplicate()
+        self.assertIs(order.selected, order.entries[2])
+        order.step(1)
+        expected = ["커튼콜/sfx1_c.wav", "bgm1_a.wav", "bgm2_b.wav", "bgm1_a.wav"]
+        self.assertEqual(self.order_names(), expected)
+        self.assertEqual(self.saved_order(), expected)
+        self.assertEqual([entry.handle.cget("text") for entry in order.entries], ["≡ 1", "≡ 2", "≡ 3", "≡ 4"])
+        self.assertEqual([int(entry.row.grid_info()["row"]) for entry in order.entries], [0, 1, 2, 3])
+        self.assertEqual([p.name for p in self.frame.tracks], ["bgm1_a.wav", "bgm2_b.wav", "sfx1_c.wav"])
+        rows = [entry.row for entry in order.entries]
+        self.make_file("bgm9_new.wav")
+        self.frame._reload()
+        self.assertEqual([entry.row for entry in order.entries], rows)  # Reloading keeps rows and view.
+        self.assertTrue(order.active)
+        other = self.folder / "커튼콜"
+        self.frame.load_folder(other)
+        self.assertFalse(order.active)
+        self.frame.load_folder(self.folder)
+        self.assertTrue(order.active)
+        self.assertEqual(self.order_names(), expected)
+
+    def test_removing_and_refilling_the_order_never_touches_files(self):
+        files = [self.make_file("bgm1_a.wav"), self.make_file("bgm2_b.wav")]
+        self.frame.load_folder(self.folder)
+        self.frame.show_order(True)
+        order = self.frame.order
+        for _ in range(2):
+            order.select(order.entries[0])
+            order.remove()
+        self.assertEqual((self.saved_order(), order.selected), ([], None))
+        self.assertEqual(self.frame._entry_tools[0].cget("state"), "disabled")
+        self.frame._reload()
+        self.assertEqual(order.entries, [])  # An emptied list stays empty.
+        order.insert(files[1:])
+        self.assertEqual(self.saved_order(), ["bgm2_b.wav"])
+        with patch("scene_order.messagebox.askyesno", return_value=False):
+            order.replace_all(fill=True)
+        self.assertEqual(self.saved_order(), ["bgm2_b.wav"])
+        with patch("scene_order.messagebox.askyesno", return_value=True):
+            order.replace_all(fill=True)
+        self.assertEqual(self.saved_order(), ["bgm1_a.wav", "bgm2_b.wav"])
+        self.assertTrue(all(path.is_file() for path in files))
+
+    def test_repeated_entries_select_the_next_use_and_share_tags(self):
+        a, b = self.make_file("bgm1_a.wav"), self.make_file("bgm2_b.wav")
+        self.frame.load_folder(self.folder)
+        self.frame.show_order(True)
+        order = self.frame.order
+        order.insert([a])  # a, b, a
+        order.select(None)
+        self.frame.execute_cue("play", "1")
+        self.assertIs(order.selected, order.entries[0])
+        self.frame.execute_cue("play", "2")
+        self.frame.execute_cue("play", "1")
+        self.assertIs(order.selected, order.entries[2])
+        self.frame._run("play", a, order.entries[0])
+        self.assertIs(order.selected, order.entries[0])
+        self.frame._tag([a], "sfx")
+        self.assertEqual([entry.badge.category for entry in order.entries], ["sfx", "bgm", "sfx"])
+        self.frame.show_order(False)
+        self.assertEqual(self.frame._badges[a].category, "sfx")
+
+    def test_order_follows_a_converted_file_and_keeps_the_place_of_a_missing_one(self):
+        a, b = self.make_file("bgm1_a.wav"), self.make_file("bgm2_b.mp3")
+        self.frame.load_folder(self.folder)
+        self.frame.show_order(True)
+        self.frame.order.insert([a])
+        a.rename(a.with_suffix(".mp3"))
+        b.rename(self.folder / "보관.txt")
+        self.frame._reload()
+        self.assertEqual([entry.path and entry.path.name for entry in self.frame.order.entries],
+                         ["bgm1_a.mp3", None, "bgm1_a.mp3"])
+        self.frame.order.move(self.frame.order.entries[2], 1)
+        self.assertEqual(self.saved_order(), ["bgm1_a.mp3", "bgm1_a.mp3", "bgm2_b.mp3"])
+        (self.folder / "보관.txt").rename(b)
+        self.frame._reload()
+        self.assertEqual(self.frame.order.entries[2].path, b)
+
+    def test_damaged_order_file_is_reported_and_backed_up_before_saving(self):
+        self.make_file("bgm1_a.wav")
+        damaged = self.folder / ".scene-order.json"
+        damaged.write_text('{"version": 9}', encoding="utf-8")
+        self.frame.on_error = Mock()
+        self.frame.load_folder(self.folder)
+        self.assertIn("대본순 목록을 읽을 수 없어", self.frame.on_error.call_args.args[0])
+        self.assertEqual(self.order_names(), ["bgm1_a.wav"])
+        self.frame.show_order(True)
+        self.frame.order.select(self.frame.order.entries[0])
+        self.frame.order.duplicate()
+        self.assertEqual(self.saved_order(), ["bgm1_a.wav"] * 2)
+        backups = list(self.folder.glob(".scene-order.json.backup-*"))
+        self.assertEqual([path.read_text(encoding="utf-8") for path in backups], ['{"version": 9}'])
+
+    def test_dragging_a_number_moves_its_row(self):
+        for name in ("bgm1_a.wav", "bgm2_b.wav", "bgm3_c.wav"):
+            self.make_file(name)
+        self.root.geometry("620x700")
+        self.root.deiconify()
+        self.frame.load_folder(self.folder)
+        self.frame.show_order(True)
+        self.root.update()
+        order = self.frame.order
+        at = lambda entry, part: Mock(y_root=round(entry.row.winfo_rooty() + entry.row.winfo_height() * part))
+        first, _second, third = order.entries
+        order._drag_start(at(first, .5), first)
+        order._drag_end(at(first, .5))
+        self.assertFalse(order.customized)  # A click on the number only selects.
+        order._drag_start(at(first, .5), first)
+        order._drag_move(at(third, .8))
+        self.assertTrue(order._marker.winfo_manager())
+        order._drag_end(at(third, .8))
+        self.assertEqual(self.order_names(), ["bgm2_b.wav", "bgm3_c.wav", "bgm1_a.wav"])
+        self.assertFalse(order._marker.winfo_manager())
+        self.root.update()
+        order._drag_start(at(first, .5), first)
+        order._drag_move(at(third, .2))
+        order._drag_end(at(third, .2))
+        self.assertEqual(self.order_names(), ["bgm2_b.wav", "bgm1_a.wav", "bgm3_c.wav"])
 
     def test_invalid_subfolder_settings_leave_the_loaded_show_unchanged(self):
         main = self.make_file("bgm1_main.wav")
@@ -571,7 +827,7 @@ class FolderFrameTests(unittest.TestCase):
         self.assertEqual(saved[main.name]["default_volume"], 17)
 
 
-@unittest.skipUnless((Path(__file__).resolve().parents[1] / "ffmpeg.exe").is_file(), "Bundled FFmpeg required")
+@unittest.skipUnless(FFMPEG.is_file(), "Bundled FFmpeg required")
 class PreparationTests(unittest.TestCase):
     def test_only_folders_of_ended_processes_are_reclaimed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -588,7 +844,6 @@ class PreparationTests(unittest.TestCase):
             self.assertTrue((parent / "other-999999-old" / wav).exists())
 
     def test_vbr_mp3_decodes_to_exact_pcm_timeline_preserving_source_and_cleans_cache(self):
-        executable = Path(__file__).resolve().parents[1] / "ffmpeg.exe"
         with tempfile.TemporaryDirectory(prefix="scene-audio-test-") as directory:
             folder = Path(directory)
             source_wav, source_mp3 = folder / "original.wav", folder / "bgm1_VBR.mp3"
@@ -597,7 +852,7 @@ class PreparationTests(unittest.TestCase):
                 output.setsampwidth(2)
                 output.setframerate(44100)
                 output.writeframes(b"\0\0" * 44100 * 2)
-            subprocess.run([str(executable), "-hide_banner", "-loglevel", "error", "-i", str(source_wav),
+            subprocess.run([str(FFMPEG), "-hide_banner", "-loglevel", "error", "-i", str(source_wav),
                             "-c:a", "libmp3lame", "-q:a", "2", str(source_mp3)],
                            check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             original_hash = hashlib.sha256(source_mp3.read_bytes()).digest()

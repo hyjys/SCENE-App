@@ -3,6 +3,7 @@
 from pathlib import Path
 import ctypes
 import sys
+import tkinter
 import unittest
 
 from ui_theme import enable_dpi_awareness
@@ -116,6 +117,39 @@ class BilingualLayoutTests(unittest.TestCase):
                     self.assertIsNone(app.stage)
                     self.assertFalse(hasattr(app, "blackscreen_panel"))
                     self.assert_visible_in_root(app, app.log_frame)
+                finally:
+                    close_app(app)
+
+    def test_smallest_stage_settles_and_shows_every_script_order_tool(self):
+        """The folder hint once re-wrapped itself for ever in a narrow English panel."""
+        for language in ("en", "ko"):
+            with self.subTest(language=language):
+                set_language(language)
+                app = SceneApp(show_dialogs=False)
+                try:
+                    app._select_app_mode("무대 모드")
+                    app.state("normal")
+                    app.geometry("1000x620")
+                    resizes = []
+
+                    def count(event):
+                        resizes.append(event.widget)
+                        if len(resizes) > 5000:
+                            app.unbind_all("<Configure>")
+                            app.geometry("1400x800")  # Wide enough to end the loop and let the test fail.
+
+                    tkinter.Misc.bind_all(app, "<Configure>", count, add="+")
+                    app.update()
+                    audio = app.stage.audio
+                    audio.show_order(True)
+                    app.update()
+                    self.assertLess(len(resizes), 5000)
+                    panel = audio.winfo_rootx() + audio.winfo_width()
+                    for tool in audio.order_tools.winfo_children():
+                        self.assertTrue(tool.winfo_ismapped())
+                        self.assertLessEqual(tool.winfo_rootx() + tool.winfo_width(), panel)
+                    self.assertGreater(audio.order._parent_canvas.winfo_height(), 100)
+                    self.assertTrue(audio.effects_stop.winfo_ismapped())
                 finally:
                     close_app(app)
 
