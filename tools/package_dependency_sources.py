@@ -1,4 +1,4 @@
-"""Archive Python and MIDI dependency sources beside the release binaries.
+"""Archive Python, MIDI and FFmpeg dependency sources beside the release binaries.
 
 Downloads original PyPI source distributions, verifies PyPI's SHA-256 values,
 and includes installed license notices and a provenance manifest. Run with the
@@ -21,13 +21,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "build" / "dependency-sources"
-VERSION = "1.0"
+VERSION = "1.1"
 OUTPUT = ROOT / "dist" / f"third-party-python-sources-v{VERSION}.zip"
 MIDI_CACHE = ROOT / "build" / "midi-sources"
 MIDI_PINS = ROOT / "vendor" / "midi-sources.json"
 MIDI_OUTPUT = ROOT / "dist" / f"third-party-midi-sources-v{VERSION}.zip"
 USER_AGENT = f"SCENE-App-v{VERSION}-source-packager"
-MAX_SOURCE_BYTES = 200 * 1024 * 1024
+FFMPEG_PINS = ROOT / "vendor" / "ffmpeg.json"
+MAX_SOURCE_BYTES = 400 * 1024 * 1024
 
 
 def digest(path: Path) -> str:
@@ -210,9 +211,19 @@ def package_midi_sources() -> None:
     print(f"Packaged MIDI sources: {MIDI_OUTPUT} ({MIDI_OUTPUT.stat().st_size:,} bytes)", flush=True)
 
 
+def package_ffmpeg_source() -> None:
+    """Mirror upstream's complete corresponding source under its original name."""
+    entry = json.loads(FFMPEG_PINS.read_text(encoding="utf-8"))["corresponding_source"]
+    output = ROOT / "dist" / entry["filename"]
+    download_source(entry["url"], output, entry["bytes"], entry["sha256"])
+    output.with_name(output.name + ".sha256").write_text(f"{entry['sha256']}  {output.name}\n", encoding="ascii")
+    print(f"Verified FFmpeg source: {output} ({entry['bytes']:,} bytes)", flush=True)
+
+
 def main() -> None:
     package_python_sources()
     package_midi_sources()
+    package_ffmpeg_source()
 
 
 if __name__ == "__main__":

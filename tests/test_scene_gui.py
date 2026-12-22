@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from backend import AppError
 import scene_app as scene
+from support import touch_ffmpeg
 
 
 class SceneGuiTests(unittest.TestCase):
@@ -215,11 +216,11 @@ class SceneGuiTests(unittest.TestCase):
             folder = Path(directory)
             source = folder / "음원.wav"
             source.write_bytes(b"source")
-            (folder / "ffmpeg.exe").touch()
+            ffmpeg = touch_ffmpeg(folder)
             self.app.notebook.set(self.app.modes[1])
             self.app.file_var.set(str(source))
             result = folder / "bgm13_오프닝.mp3"
-            with patch.object(scene, "app_dir", return_value=folder), patch.object(scene, "convert_scene_file", return_value=result) as convert, patch.object(scene, "download_scene_audio") as download:
+            with patch.object(scene, "ffmpeg_path", return_value=ffmpeg), patch.object(scene, "convert_scene_file", return_value=result) as convert, patch.object(scene, "download_scene_audio") as download:
                 self.app._begin()
                 self.wait_for_job()
             convert.assert_called_once()

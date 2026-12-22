@@ -22,6 +22,7 @@ import uuid
 
 import backend
 import i18n
+from support import FFMPEG, link_ffmpeg
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,23 +67,20 @@ class RecordingRunner(backend.ProcessRunner):
 class LocalMediaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for name in ("ffmpeg.exe",):
-            if not (ROOT / name).is_file():
-                raise unittest.SkipTest(f"Adjacent {name} is required for integration tests")
+        if not FFMPEG.is_file():
+            raise unittest.SkipTest("Bundled FFmpeg is required for integration tests")
         TEST_ROOT.mkdir(exist_ok=True)
         cls.workspace = TEST_ROOT / ("backend-" + uuid.uuid4().hex)
         cls.workspace.mkdir()
         cls.server = None
         cls.directory_patch = None
         try:
-            for name in ("ffmpeg.exe",):
-                os.link(ROOT / name, cls.workspace / name)
+            cls.ffmpeg = str(link_ffmpeg(cls.workspace))
             if (ROOT / "vendor" / "deno.exe").is_file():
-                (cls.workspace / "vendor").mkdir()
                 os.link(ROOT / "vendor" / "deno.exe", cls.workspace / "vendor" / "deno.exe")
             cls.fixtures = cls.workspace / "fixtures"
             cls.fixtures.mkdir()
-            command = [str(cls.workspace / "ffmpeg.exe"), "-hide_banner", "-loglevel", "error",
+            command = [cls.ffmpeg, "-hide_banner", "-loglevel", "error",
                        "-nostdin", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10",
                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
                        "-t", "1.2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
@@ -130,7 +128,7 @@ class LocalMediaTests(unittest.TestCase):
         return result, runner
 
     def stream_info(self, path):
-        result = subprocess.run([str(self.workspace / "ffmpeg.exe"), "-hide_banner", "-i", str(path)],
+        result = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(path)],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 creationflags=NO_WINDOW, timeout=15)
         return result.stderr

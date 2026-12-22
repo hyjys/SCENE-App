@@ -12,7 +12,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.0"
+VERSION = "1.1"
 RUNTIME_PACKAGES = (
     "customtkinter", "darkdetect", "packaging", "yt-dlp", "yt-dlp-ejs", "brotli", "certifi",
     "charset-normalizer", "idna", "mutagen", "pycryptodomex", "requests", "urllib3", "websockets",
@@ -31,13 +31,13 @@ def digest(path: Path) -> str:
 
 def third_party_notices() -> str:
     result = subprocess.run(
-        [str(ROOT / "ffmpeg.exe"), "-hide_banner", "-L"],
+        [str(ROOT / "vendor" / "ffmpeg" / "ffmpeg.exe"), "-hide_banner", "-L"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15, check=True,
     )
     return (
         "Bundled third-party tools\n\n"
-        f"SCENE App v{VERSION}: GPL-3.0-or-later; see LICENSE.\n"
+        f"SCENE App v{VERSION}: AGPL-3.0-or-later; see LICENSE.\n"
         f"Source: https://github.com/hyjys/SCENE-App/tree/v{VERSION}\n"
         "CustomTkinter: MIT; yt-dlp Python module: Unlicense; yt-dlp-ejs: Unlicense (bundled JS: MIT/ISC).\n"
         "Nanum Gothic Regular/Bold: SIL Open Font License 1.1; see assets/fonts/OFL.txt.\n"
@@ -46,7 +46,7 @@ def third_party_notices() -> str:
         "tkwebview embeds the MIT-licensed Smart-Space/webview native library.\n"
         "Microsoft Edge WebView2 Evergreen Runtime is installed separately; see THIRD_PARTY_SOURCES.md.\n"
         "FFmpeg: https://ffmpeg.org/\n"
-        "FFmpeg Windows build: https://github.com/BtbN/FFmpeg-Builds\n"
+        "FFmpeg Windows build: https://github.com/NevermindNilas/TAS-FFMPEG; see licenses/FFmpeg/LICENSING.md.\n"
         "FluidSynth: LGPL-2.1-or-later; see licenses/FLUIDSYNTH-LICENSE.txt.\n"
         "Fluid (R3) GM SoundFont: copyright Frank Wen, MIT; see licenses/FLUIDR3-LICENSE.txt.\n"
         "MIDI native dependencies: see licenses/MIDI-DEPENDENCY-LICENSES.txt.\n"
@@ -61,11 +61,9 @@ def third_party_notices() -> str:
 
 def package_variant(variant: str, notices: str) -> Path:
     executable, archive_name, folder, readme = VARIANTS[variant]
-    files = [(ROOT / name, name) for name in (executable, "ffmpeg.exe", "LICENSE", "THIRD_PARTY_SOURCES.md")]
+    files = [(ROOT / name, name) for name in (executable, "LICENSE", "THIRD_PARTY_SOURCES.md")]
     files += [(readme, "사용법.txt" if variant == "scene" else "README.md"),
               (ROOT / "vendor" / "DENO-LICENSE.txt", "licenses/DENO-LICENSE.txt"),
-              (ROOT / "vendor" / "ffmpeg-LICENSE.txt", "licenses/FFMPEG-LICENSE.txt"),
-              (ROOT / "vendor" / "ffmpeg-README.txt", "licenses/FFMPEG-BUILD-README.txt"),
               (ROOT / "vendor" / "FLUIDSYNTH-LICENSE.txt", "licenses/FLUIDSYNTH-LICENSE.txt"),
               (ROOT / "vendor" / "FLUIDR3-LICENSE.txt", "licenses/FLUIDR3-LICENSE.txt"),
               (ROOT / "vendor" / "MIDI-DEPENDENCY-LICENSES.txt", "licenses/MIDI-DEPENDENCY-LICENSES.txt"),
@@ -98,6 +96,17 @@ def package_variant(variant: str, notices: str) -> Path:
         files.append((path, f"licenses/{path.parent.name}-{path.name}"))
     files += [(ROOT / "vendor" / name, f"vendor/{name}")
               for name in ("runtime.json", "ffmpeg.json", "fluidsynth.json", "midi-sources.json")]
+    ffmpeg_runtime = ROOT / "vendor" / "ffmpeg"
+    ffmpeg_manifest = json.loads((ROOT / "vendor" / "ffmpeg.json").read_text(encoding="utf-8"))
+    for name, entry in sorted(ffmpeg_manifest["files"].items()):
+        path = ffmpeg_runtime / name
+        if not path.is_file() or digest(path) != entry["sha256"]:
+            raise RuntimeError(f"FFmpeg file missing or mismatched: {path}")
+        files.append((path, path.relative_to(ROOT).as_posix()))
+    # Upstream requires its whole licence directory to travel with the binaries.
+    files += [(path, f"licenses/FFmpeg/{path.relative_to(ffmpeg_runtime / 'licenses').as_posix()}")
+              for path in sorted((ffmpeg_runtime / "licenses").rglob("*")) if path.is_file()]
+    files.append((ffmpeg_runtime / "share" / "tas-ffmpeg" / "configure-command.txt", "licenses/FFmpeg/configure-command.txt"))
     midi_runtime = ROOT / "vendor" / "fluidsynth"
     midi_manifest = json.loads((ROOT / "vendor" / "fluidsynth.json").read_text(encoding="utf-8"))
     for name, entry in sorted(midi_manifest["files"].items()):
@@ -105,15 +114,13 @@ def package_variant(variant: str, notices: str) -> Path:
         if not path.is_file() or digest(path) != entry["sha256"]:
             raise RuntimeError(f"MIDI runtime file missing or mismatched: {path}")
         files.append((path, path.relative_to(ROOT).as_posix()))
-    files += [(path, path.relative_to(ROOT).as_posix()) for path in sorted((ROOT / "vendor" / "sources").glob("*"))
-              if path.name.startswith(("FFmpeg-Builds-", "ffmpeg-dependency-"))]
     for source, _ in files:
         if not source.is_file() or source.stat().st_size == 0:
             raise FileNotFoundError(f"Required distribution file is missing or empty: {source}")
     manifest = {
         "application": "SCENE App",
         "version": VERSION,
-        "license": "GPL-3.0-or-later",
+        "license": "AGPL-3.0-or-later",
         "source": f"https://github.com/hyjys/SCENE-App/tree/v{VERSION}",
         "python": sys.version.split()[0],
         "dependencies": {name: importlib.metadata.version(name) for name in RUNTIME_PACKAGES},
@@ -158,18 +165,18 @@ def package_source() -> Path:
             relative = path.relative_to(ROOT)
             if (path.is_file() and not path.is_symlink()
                     and not excluded_dirs.intersection(relative.parts)
-                    and relative.parts[:2] != ("vendor", "fluidsynth")
+                    and relative.parts[:2] not in {("vendor", "fluidsynth"), ("vendor", "ffmpeg")}
                     and path.suffix.lower() not in excluded_suffixes):
                 sources.add(path)
     required = {
         "scene_app.py", "scene_blackscreen.py", "backend.py", "scene_backend.py",
         "scene_audio.py", "scene_script.py", "scene_updates.py", "scene_settings.py",
         "scene_stage.py", "scene_web.py", "scene_projector.py", "scene_video.py",
-        "scene_library.py", "scene_waveform.py", "scene_loudness.py", "scene_cache.py", "scene_wave_view.py",
+        "scene_library.py", "scene_order.py", "scene_comments.py", "scene_waveform.py", "scene_loudness.py", "scene_cache.py", "scene_wave_view.py",
         "scene_editor.py", "scene_leveler.py", "installer/sceneapp.iss",
         "ui_theme.py", "ui_translations.py", "i18n.py", "build.ps1", "version_info.txt",
         "requirements-lock.txt", "LICENSE", "tools/package_variants.py",
-        "vendor/ffmpeg.json", "vendor/runtime.json", "vendor/fluidsynth.json", "tools/fetch_fluidsynth.py",
+        "vendor/ffmpeg.json", "tools/fetch_ffmpeg.py", "docs/FFMPEG-SOURCES.md", "vendor/runtime.json", "vendor/fluidsynth.json", "tools/fetch_fluidsynth.py",
         "vendor/FluidR3_GM.sf3", "vendor/midi-sources.json", "vendor/MIDI-DEPENDENCY-LICENSES.txt",
         "vendor/FLUIDSYNTH-LICENSE.txt", "vendor/FLUIDR3-LICENSE.txt",
         "docs/WEBVIEW-LICENSE.txt",

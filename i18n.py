@@ -31,7 +31,7 @@ _english: dict[str, str] = {
     "작업을 취소했습니다.": "Operation cancelled.",
     "실행할 수 없습니다: {name}\n{error}": "Cannot run {name}:\n{error}",
     "{name} 실행 실패 (코드 {code})\n{detail}": "{name} failed (exit code {code})\n{detail}",
-    "{name} 파일을 찾을 수 없습니다.\n앱과 같은 폴더에 놓아 주세요:\n{directory}": "Cannot find {name}.\nPlace it beside the application:\n{directory}",
+    "{name} 파일을 찾을 수 없습니다.\n배포본의 폴더 구성을 그대로 유지해 주세요:\n{directory}": "Cannot find {name}.\nKeep the application's folders as they were distributed:\n{directory}",
     "올바른 http:// 또는 https:// 동영상 링크를 입력해 주세요.": "Enter a valid http:// or https:// media URL.",
     "경고: {message}": "Warning: {message}",
     "내장 JavaScript 런타임(Deno)을 실행할 수 없습니다.\n앱을 다시 빌드하거나 정상적인 sceneapp.exe로 교체해 주세요.": "The bundled JavaScript runtime (Deno) cannot run.\nRebuild the application or replace it with a working release executable.",

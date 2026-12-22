@@ -1,22 +1,24 @@
-# Third-party source and redistribution information — v1.0
+# Third-party source and redistribution information — v1.1
 
-The application code is GPL-3.0-or-later, copyright (C) 2026 hyjys.
+The application code is AGPL-3.0-or-later, copyright (C) 2026 hyjys.
+Releases up to and including 1.0 were published under GPL-3.0-or-later.
 Project source, build scripts, font assets and tests:
-https://github.com/hyjys/SCENE-App/tree/v1.0
+https://github.com/hyjys/SCENE-App/tree/v1.1
 Release archives (binaries, project source and dependency source):
-https://github.com/hyjys/SCENE-App/releases/tag/v1.0
+https://github.com/hyjys/SCENE-App/releases/tag/v1.1
 
 External components retain their own copyright and license. Each portable ZIP
 includes LICENSE, licenses/, and the original Nanum Gothic OFL notice. The
 manifest records the exact component versions and distributed file hashes.
-`SCENE-App-v1.0-source.zip` includes the application sources, build scripts, tests,
-font assets, dependency manifests, and matching FFmpeg source/build-recipe archives.
+`SCENE-App-v1.1-source.zip` includes the application sources, build scripts, tests,
+font assets and dependency manifests. The FFmpeg corresponding source is a separate
+release file, described below.
 The separately supplied Python source ZIP below contains the pinned PyPI sources.
-No third-party license is replaced by the application's GPL notice.
+No third-party license is replaced by the application's AGPL notice.
 
 ## Python packages
 
-`third-party-python-sources-v1.0.zip` on the same release contains the original
+`third-party-python-sources-v1.1.zip` on the same release contains the original
 source distributions for the versions below, with an upstream URL and verified
 SHA-256 for each file. `tools/package_dependency_sources.py` recreates this ZIP.
 Use each PyPI release page's "Download files" / source distribution for an
@@ -67,10 +69,9 @@ PyMuPDF 1.28.2 and the installed MuPDF engine report version 1.28.2. They are us
 under AGPL-3.0, not a proprietary Artifex license. Their AGPL notice is in the
 installed distribution's COPYING and is collected with the package licenses.
 [Upstream licensing](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright)
-describes the AGPL/commercial alternatives. GPLv3 section 13 in this project's
-LICENSE permits combining GPLv3 and AGPLv3 works; it preserves the licenses of
-the respective parts and applies AGPLv3's network-interaction requirements to
-the combination. This does not replace PyMuPDF's AGPL with GPL.
+describes the AGPL/commercial alternatives. The application itself is licensed
+under AGPL-3.0-or-later, so the combined work is distributed under AGPLv3. Mutagen
+(GPL-2.0-or-later) is used under GPLv3, whose section 13 permits this combination.
 
 Corresponding sources and build entry points:
 
@@ -141,11 +142,14 @@ project's source archive; upstream: https://github.com/google/fonts/tree/main/of
 
 ## FFmpeg
 
-The portable ZIP includes an unmodified GPL FFmpeg build. Exact binary/source
-revisions, source code, build recipes (including external-library revisions),
-checksums and mirror instructions are documented in docs/FFMPEG-SOURCES.md.
-The build recipes are also provided with the source and binary release.
-See vendor/ffmpeg.json and tools/fetch_ffmpeg.py for reproducible download.
+SCENE App runs `vendor/ffmpeg/ffmpeg.exe` as a separate program. It is the
+unmodified win64 shared build of [TAS-FFMPEG](https://github.com/NevermindNilas/TAS-FFMPEG)
+v9.0.2-1, licensed GPL-2.0-or-later as a whole. Upstream's complete notices are in
+`licenses/FFmpeg/`, and the build's configure command is
+`licenses/FFmpeg/configure-command.txt`. The complete corresponding source is on the
+same release as `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`. Checksums, revisions
+and rebuilding are described in docs/FFMPEG-SOURCES.md; vendor/ffmpeg.json and
+tools/fetch_ffmpeg.py provide a reproducible download.
 
 ## FluidSynth and Fluid (R3) GM SoundFont
 
@@ -183,7 +187,7 @@ and retains the bank, program and preset names. The conversion settings and
 checksums are in `vendor/fluidsynth.json`.
 
 `build.ps1 -IncludeDependencySources` also creates
-`third-party-midi-sources-v1.0.zip`. Publish it with the binary ZIP and installer.
+`third-party-midi-sources-v1.1.zip`. Publish it with the binary ZIP and installer.
 It includes the unmodified upstream SoundFont and FluidSynth sources,
 dependency sources, vcpkg recipes and licenses. `vendor/midi-sources.json`
 records the archive URLs, lengths and SHA-256 values.

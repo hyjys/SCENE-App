@@ -188,10 +188,15 @@ class ProcessRunner:
                     self._process = None
 
 
+def ffmpeg_path() -> Path:
+    """FFmpeg is a shared build: it only runs from the folder that holds its DLLs."""
+    return app_dir() / "vendor" / "ffmpeg" / "ffmpeg.exe"
+
+
 def _executable(name: str) -> Path:
-    path = app_dir() / name
+    path = ffmpeg_path() if name == "ffmpeg.exe" else app_dir() / name
     if not path.is_file():
-        raise AppError(tr("{name} 파일을 찾을 수 없습니다.\n앱과 같은 폴더에 놓아 주세요:\n{directory}", name=name, directory=app_dir()))
+        raise AppError(tr("{name} 파일을 찾을 수 없습니다.\n배포본의 폴더 구성을 그대로 유지해 주세요:\n{directory}", name=name, directory=path.parent))
     return path
 
 
@@ -243,7 +248,7 @@ def _yt_options(runner: ProcessRunner) -> dict:
         "logger": _YtdlpLogger(runner),
         "noprogress": True,
         "js_runtimes": _js_runtimes(),
-        "ffmpeg_location": str(app_dir()),
+        "ffmpeg_location": str(ffmpeg_path().parent),
         # Let our own cancellable ProcessRunner perform media conversion.
         "fixup": "never",
         "external_downloader": {"m3u8": "native", "dash": "native"},

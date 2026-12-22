@@ -32,6 +32,10 @@ def video_command(source: Path, audio: Path | None, output: Path, settings: dict
     elif encoder == "h264_nvenc":
         # p7 is NVENC's highest quality preset; names from x264 do not apply.
         cmd += ["-preset", "p7" if preset in {"slow", "slower", "veryslow"} else "p4", "-cq", "20", "-b:v", "0"]
+    elif encoder == "h264_amf":
+        # Constant QP works on every AMF generation; VBAQ cannot be combined with it.
+        cmd += ["-quality", "quality" if preset in {"slow", "slower", "veryslow"} else "balanced",
+                "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-qp_b", "20", "-vbaq", "0"]
     else:
         cmd += ["-preset", "veryslow" if preset in {"slower", "veryslow"} else "medium", "-global_quality", "20"]
     return cmd + ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",

@@ -9,4 +9,5 @@ __pycache__/
 *.exe
 vendor/sources/
 vendor/fluidsynth/
+vendor/ffmpeg/
 *.log

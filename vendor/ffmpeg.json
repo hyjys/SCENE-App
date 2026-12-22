@@ -1,22 +1,61 @@
 {
   "name": "FFmpeg",
-  "version": "n9.0.2-42-gd7643a0fe3",
-  "build": "BtbN win64-gpl-9.0",
+  "version": "9.0.2-tas",
+  "build": "TAS-FFMPEG v9.0.2-1 win64 (shared)",
   "platform": "windows-x86_64",
-  "license": "GPL-3.0-or-later",
-  "binary_bytes": 165983744,
-  "binary_sha256": "238eb9e809e1b2e80b9ebdb4d12f382edf1cb77ccc44543ec24cdf26dad00643",
-  "archive_url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-01-12-49/ffmpeg-n9.0.2-42-gd7643a0fe3-win64-gpl-9.0.zip",
-  "archive_fallback_url": "https://github.com/hyjys/SCENE-App/releases/download/v0.3/ffmpeg-n9.0.2-42-gd7643a0fe3-win64-gpl-9.0.zip",
-  "archive_sha256": "ce92c2ee8a90fbe3da3e8a2bd510f4ebc0e838d4cf433371095ac2179f95e834",
-  "archive_member": "ffmpeg-n9.0.2-42-gd7643a0fe3-win64-gpl-9.0/bin/ffmpeg.exe",
-  "upstream_release": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-01-12-49",
-  "ffmpeg_source_commit": "d7643a0fe3f4f65516c302eba045ba884faed015",
-  "ffmpeg_source_url": "https://github.com/FFmpeg/FFmpeg/tree/d7643a0fe3f4f65516c302eba045ba884faed015",
-  "build_recipe_commit": "5ece62897c650b863c1ddda7b6964845344aef2d",
-  "build_recipe_url": "https://github.com/BtbN/FFmpeg-Builds/tree/5ece62897c650b863c1ddda7b6964845344aef2d",
-  "build_recipe_archive": "vendor/sources/FFmpeg-Builds-5ece62897c650b863c1ddda7b6964845344aef2d.tar.gz",
-  "build_recipe_archive_sha256": "3399050a6fb3d93fffb6e6a565889ff02c483fe7b8aea09e95a777043309b1af",
-  "dependency_sources": "vendor/sources/ffmpeg-dependency-sources.json",
-  "source_note": "Build recipes include exact dependency revisions, source retrieval commands and patches. See docs/FFMPEG-SOURCES.md for source access and instructions."
+  "license": "GPL-2.0-or-later",
+  "archive_url": "https://github.com/NevermindNilas/TAS-FFMPEG/releases/download/v9.0.2-1/tas-ffmpeg-9.0.2-win64.zip",
+  "archive_bytes": 35589460,
+  "archive_sha256": "02c6b86f35b0988e3428169d80b3da54da1cea9e45f86ddb1518a33d86fd2651",
+  "archive_root": "tas-ffmpeg-9.0.2-win64",
+  "files": {
+    "ffmpeg.exe": {
+      "bytes": 508928,
+      "sha256": "fda77f758f63fed98b9b0a26613371a068b4bcc692cbb3a94a7e0a4ee7e57699"
+    },
+    "avcodec-63.dll": {
+      "bytes": 72132096,
+      "sha256": "e264b3e8cfa22e597430c0522b04beab3443e4efeed7634e42732eca2bbb803c"
+    },
+    "avdevice-63.dll": {
+      "bytes": 151552,
+      "sha256": "3f91a935ff31070721ed081562f2e0d7267555c6755e97c1f4be6a829a788641"
+    },
+    "avfilter-12.dll": {
+      "bytes": 13454848,
+      "sha256": "974945bb589f022e653a37fd3ddc35558136f73c9f2f1a71fc72e9e02022251e"
+    },
+    "avformat-63.dll": {
+      "bytes": 3943936,
+      "sha256": "6cf97347d655b17e8fea71402fc2c4098bb719b593fc027b912eb38c9d06a9ed"
+    },
+    "avutil-61.dll": {
+      "bytes": 2744320,
+      "sha256": "e734d82811cfe51e454afa9f39b37cbd828e4cc63276eb12137edc2b8cf98d73"
+    },
+    "swresample-7.dll": {
+      "bytes": 177152,
+      "sha256": "887bb4a13798235789ed2ad13487f105a803f3c0e9ee066ea0a387e72d1f7e48"
+    },
+    "swscale-10.dll": {
+      "bytes": 2302976,
+      "sha256": "621589a4a409716b81fe7d12b202e02660b71d135c5cbc95c8717c75be8c0403"
+    }
+  },
+  "notices": [
+    "licenses/",
+    "share/tas-ffmpeg/configure-command.txt"
+  ],
+  "upstream_release": "https://github.com/NevermindNilas/TAS-FFMPEG/releases/tag/v9.0.2-1",
+  "ffmpeg_source_commit": "946fcce07b6dcd0331c8cc609192aeff5e1924f8",
+  "ffmpeg_source_url": "https://github.com/FFmpeg/FFmpeg/tree/n9.0.2",
+  "build_recipe_commit": "ea69e257ac0cb15bf6e7502cc010d3597497de14",
+  "build_recipe_url": "https://github.com/NevermindNilas/TAS-FFMPEG/tree/v9.0.2-1",
+  "corresponding_source": {
+    "filename": "tas-ffmpeg-9.0.2-corresponding-source.tar.xz",
+    "url": "https://github.com/NevermindNilas/TAS-FFMPEG/releases/download/v9.0.2-1/tas-ffmpeg-9.0.2-corresponding-source.tar.xz",
+    "bytes": 377175092,
+    "sha256": "a444e6d26f8ab52ecc8e8831021e095410456703ef76eebe3221914cc28900f8"
+  },
+  "source_note": "The corresponding source contains FFmpeg, every linked library, the applied patches and the build system. See docs/FFMPEG-SOURCES.md."
 }

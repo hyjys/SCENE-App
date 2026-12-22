@@ -119,6 +119,7 @@ class StageWorkspace(ctk.CTkFrame):
         self.audio.on_video_action = self.video_action
         self.audio.video_status = self.projector.status_snapshot
         self.script = ScriptViewerFrame(self.right[1], on_cue=self.execute_cue, on_error=on_error)
+        self.audio.script_path = self._word_script
         self.web_audio = WebPanel(self.left[1], settings["audio_url"], on_error)
         self.web_script = WebPanel(self.right[1], settings["script_url"], on_error, self.import_google_script)
         for side, local, web in ((self.left, self.audio, self.web_audio), (self.right, self.script, self.web_script)):
@@ -193,6 +194,10 @@ class StageWorkspace(ctk.CTkFrame):
             self.audio.execute_cue(action, target)
         else:
             self.audio.execute_cue(action, target, value)
+
+    def _word_script(self):
+        document = self.script.document
+        return document.path if document is not None and document.path.suffix.lower() == ".docx" else None
 
     def _blackout(self, callback):
         self.projector.stop()
@@ -343,7 +348,7 @@ class SettingsDialog(ctk.CTkToplevel):
                 button(content, text=tr("폴더 선택"), compact=True, command=self._browse_folder).grid(row=row, column=2, padx=(0, 8))
         self.updates = tk.BooleanVar(self, settings["check_updates"])
         ctk.CTkCheckBox(content, text=tr("준비 모드 시작 시 업데이트 자동 확인"), variable=self.updates, font=font()).grid(row=len(LABELS), column=0, columnspan=3, padx=8, pady=10,sticky="w")
-        label(content,text=tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nNVENC: p7(느린 프리셋)·p4 / QSV: veryslow·medium\nGPU 인코딩에는 지원 장치와 드라이버가 필요합니다."), muted=True,wraplength=580).grid(row=len(LABELS)+1,column=0,columnspan=3,sticky="ew",padx=8,pady=6)
+        label(content,text=tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nAMF(AMD): quality(느린 프리셋)·balanced / NVENC: p7·p4 / QSV: veryslow·medium\nGPU 인코딩에는 지원 장치와 드라이버가 필요합니다."), muted=True,wraplength=580).grid(row=len(LABELS)+1,column=0,columnspan=3,sticky="ew",padx=8,pady=6)
         self.error = tk.StringVar(self)
         label(content,textvariable=self.error,wraplength=580).grid(row=len(LABELS)+2,column=0,columnspan=3,sticky="ew",padx=8)
         def save():

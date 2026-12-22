@@ -21,6 +21,7 @@ import backend
 import scene_backend
 from scene_video import convert_scene_video
 import i18n
+from support import FFMPEG, link_ffmpeg, touch_ffmpeg
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -187,9 +188,9 @@ class SceneMidiTests(unittest.TestCase):
 
     def test_real_preview_and_mp3_conversion_use_the_bundled_soundfont(self):
         self._link_runtime()
-        if not (ROOT / "ffmpeg.exe").is_file():
-            self.skipTest("Adjacent FFmpeg is required")
-        os.link(ROOT / "ffmpeg.exe", self.workspace / "ffmpeg.exe")
+        if not FFMPEG.is_file():
+            self.skipTest("Bundled FFmpeg is required")
+        link_ffmpeg(self.workspace)
         runner = RecordingRunner()
         preview = scene_backend.render_midi_preview(self.source, self.workspace / "미리 듣기.wav", runner)
         with wave.open(str(preview), "rb") as rendered:
@@ -213,7 +214,7 @@ class SceneMidiTests(unittest.TestCase):
 
     def test_invalid_midi_is_not_published_even_when_fluidsynth_exits_successfully(self):
         self._link_runtime()
-        (self.workspace / "ffmpeg.exe").touch()
+        touch_ffmpeg(self.workspace)
         invalid = self.MIDI_NOTE[:23] + b"\x01" + self.MIDI_NOTE[24:]
         self.source.write_bytes(invalid)
         runner = RecordingRunner()
@@ -224,7 +225,7 @@ class SceneMidiTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), invalid)
 
     def test_truncated_midi_track_is_rejected_before_rendering(self):
-        (self.workspace / "ffmpeg.exe").touch()
+        touch_ffmpeg(self.workspace)
         invalid = self.MIDI_NOTE[:22]
         self.source.write_bytes(invalid)
         runner = RecordingRunner()
@@ -235,8 +236,9 @@ class SceneMidiTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), invalid)
 
     def test_cancelled_midi_render_never_starts_ffmpeg_or_publishes_mp3(self):
-        for sidecar in (self.runtime / "fluidsynth.exe", self.runtime / "FluidR3_GM.sf3", self.workspace / "ffmpeg.exe"):
+        for sidecar in (self.runtime / "fluidsynth.exe", self.runtime / "FluidR3_GM.sf3"):
             sidecar.touch()
+        touch_ffmpeg(self.workspace)
         runner = RecordingRunner()
 
         def interrupt(command, **_kwargs):
@@ -266,22 +268,19 @@ class SceneMidiTests(unittest.TestCase):
 class SceneMediaIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not (ROOT / "ffmpeg.exe").is_file():
-            raise unittest.SkipTest("Adjacent FFmpeg is required")
+        if not FFMPEG.is_file():
+            raise unittest.SkipTest("Bundled FFmpeg is required")
         TEST_ROOT.mkdir(exist_ok=True)
         cls.workspace = TEST_ROOT / ("scene-" + uuid.uuid4().hex)
         cls.workspace.mkdir()
         cls.server = None
         cls.directory_patch = None
         try:
-            for name in ("ffmpeg.exe",):
-                os.link(ROOT / name, cls.workspace / name)
+            cls.ffmpeg = ffmpeg = str(link_ffmpeg(cls.workspace))
             if (ROOT / "vendor" / "deno.exe").is_file():
-                (cls.workspace / "vendor").mkdir()
                 os.link(ROOT / "vendor" / "deno.exe", cls.workspace / "vendor" / "deno.exe")
             cls.fixtures = cls.workspace / "fixtures"
             cls.fixtures.mkdir()
-            ffmpeg = str(cls.workspace / "ffmpeg.exe")
             cls.wav = cls.fixtures / "원본 음원.wav"
             subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
                             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
@@ -323,7 +322,7 @@ class SceneMediaIntegrationTests(unittest.TestCase):
         cls._cleanup()
 
     def assert_mp3_audio_only(self, path):
-        result = subprocess.run([str(self.workspace / "ffmpeg.exe"), "-hide_banner", "-i", str(path)],
+        result = subprocess.run([self.ffmpeg, "-hide_banner", "-i", str(path)],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 creationflags=NO_WINDOW, timeout=15)
         self.assertIn("Audio: mp3", result.stderr)

@@ -7,7 +7,7 @@
 
 #define MyAppName "SCENE App"
 #ifndef AppVersion
-  #define AppVersion "1.0"
+  #define AppVersion "1.1"
 #endif
 #define MyAppVersion AppVersion
 #ifndef StageDir
@@ -66,6 +66,14 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+; Up to v1.0 a static FFmpeg was installed beside the app. It now lives in vendor\ffmpeg.
+Type: files; Name: "{app}\ffmpeg.exe"
+Type: files; Name: "{app}\licenses\FFMPEG-LICENSE.txt"
+Type: files; Name: "{app}\licenses\FFMPEG-BUILD-README.txt"
+Type: files; Name: "{app}\vendor\sources\FFmpeg-Builds-*.tar.gz"
+Type: files; Name: "{app}\vendor\sources\ffmpeg-dependency-sources.json"
 
 [Files]
 Source: "{#StageDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion

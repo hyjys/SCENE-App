@@ -17,9 +17,9 @@ from backend import AppError
 import scene_editor as editor
 import scene_library as library
 from ui_theme import prepare_ui
+from support import FFMPEG
 
 set_language("ko")
-FFMPEG = Path(__file__).resolve().parents[1] / "ffmpeg.exe"
 
 
 class FakePlayer:
