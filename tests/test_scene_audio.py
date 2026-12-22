@@ -7,15 +7,21 @@ import json
 import queue
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 import wave
 
+from i18n import set_language
 import customtkinter as ctk
 
 from backend import AppError
-from scene_audio import AudioPreparation, AudioTransport, StageAudioFrame, TrackSettings, cue_number, cue_sort_key, format_time, list_media
+import scene_cache
+from scene_audio import AudioPreparation, AudioTransport, MciPlayer, StageAudioFrame, TrackSettings, cue_number, cue_sort_key, format_time, list_media
 from ui_theme import prepare_ui
+
+# Messages are asserted in Korean, whatever language Windows displays.
+set_language("ko")
 
 
 class Scheduler:
@@ -54,9 +60,13 @@ class FakePlayer:
         self.state = "stopped"
         self.opened = []
         self.prepared_paths = {}
+        self.opened_path = None
+
+    outdated = MciPlayer.outdated
 
     def open(self, path):
         self.path = path
+        self.opened_path = self.prepared_paths.get(path, path)
         self.opened.append(path)
         self.point = 0
 
@@ -160,6 +170,18 @@ class CueListTests(unittest.TestCase):
         with self.assertRaisesRegex(AppError, "찾을 수 없습니다"):
             frame._resolve_target("99")
 
+    def test_sfx_targets_and_a_cue_converted_to_mp3_are_found(self):
+        frame = object.__new__(StageAudioFrame)
+        frame.folder = None
+        frame.tracks = [Path("bgm3_a.mp3"), Path("sfx3_b.mp3"), Path("sfx7_c.mp3")]
+        self.assertEqual(frame._resolve_target("3"), frame.tracks[0])
+        self.assertEqual(frame._resolve_target("SFX 3"), frame.tracks[1])
+        self.assertEqual(frame._resolve_target("7"), frame.tracks[2])
+        # Scripts written before the conversion name the old WAV file.
+        self.assertEqual(frame._resolve_target("sfx3_b.wav"), frame.tracks[1])
+        with self.assertRaisesRegex(AppError, "찾을 수 없습니다"):
+            frame._resolve_target("bgm7")
+
     def test_time_format_handles_long_cues(self):
         self.assertEqual(format_time(199.8), "3:19")
         self.assertEqual(format_time(3601), "60:01")
@@ -184,6 +206,20 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.player.opened, [self.path])
         self.transport.stop()
         self.assertEqual(self.player.point, 0)
+
+    def test_replaying_a_stopped_cue_uses_its_newly_prepared_sound(self):
+        """v0.8 kept playing the old amplification until another cue was opened."""
+        self.player.prepared_paths[self.path] = Path("cache_100.wav")
+        self.transport.play(self.path)
+        self.player.prepared_paths[self.path] = Path("cache_300.wav")
+        self.transport.play(self.path)  # Never interrupts what the audience is hearing.
+        self.assertEqual(self.player.opened_path, Path("cache_100.wav"))
+        self.transport.stop()
+        self.transport.play(self.path)
+        self.assertEqual(self.player.opened_path, Path("cache_300.wav"))
+        self.transport.stop()
+        self.transport.play(self.path)
+        self.assertEqual(len(self.player.opened), 2)
 
     def test_fade_interpolates_and_finishes_at_custom_end_volume(self):
         self.transport.play(self.path, 0)
@@ -387,6 +423,42 @@ class FolderFrameTests(unittest.TestCase):
         header.invoke()
         self.assertFalse(body.grid_info())
 
+    def test_tags_color_rows_and_survive_volume_settings(self):
+        path, plain = self.make_file("bgm1_오프닝.wav"), self.make_file("관객 입장.wav")
+        effect = self.make_file("효과음/bgm2_문.wav")
+        self.frame.load_folder(self.folder)
+        categories = lambda: [self.frame._badges[p].category for p in (path, plain, effect)]
+        self.assertEqual(categories(), ["bgm", None, "sfx"])
+        rows = dict(self.frame._rows)
+        self.frame._tag([plain], "sfx")
+        self.frame._tag_folder(effect.parent, "bgm")
+        self.assertEqual(categories(), ["bgm", "sfx", "bgm"])
+        self.assertNotEqual(self.frame._rows[plain].cget("fg_color"), self.frame._rows[path].cget("fg_color"))
+        self.frame._save_track_settings(plain, {"default_volume": 30})
+        self.frame._save_track_settings(plain, None)
+        self.assertEqual(json.loads((self.folder / ".scene-audio.json").read_text(encoding="utf-8")),
+                         {plain.name: {"category": "sfx"}})
+        self.frame._reload()
+        self.assertEqual(categories(), ["bgm", "sfx", "bgm"])
+        self.assertEqual(self.frame._rows, rows)  # An unchanged list is not rebuilt.
+        self.frame._tag([plain], None)
+        self.assertEqual(categories()[1], None)
+
+    def test_dragging_a_video_position_seeks_once(self):
+        """Every seek restarts the projector's decoder, so a drag must not queue dozens."""
+        video = self.make_file("bgm1_영상.mp4")
+        self.frame.load_folder(self.folder)
+        self.frame.on_video, self.frame.on_video_action = Mock(), Mock()
+        self.frame._run("play", video)
+        self.frame.VIDEO_SEEK_DELAY = 20
+        for value in range(1, 30):
+            self.frame._seek(value)
+        self.assertEqual(self.frame.on_video_action.call_count, 0)
+        deadline = time.monotonic() + 2
+        while not self.frame.on_video_action.call_count and time.monotonic() < deadline:
+            self.root.update()
+        self.frame.on_video_action.assert_called_once_with("seek", video, 29)
+
     def test_playing_a_hidden_nested_cue_reveals_it_and_collapse_does_not_stop_it(self):
         nested = self.make_file("오프닝/효과음/bgm1_start.wav")
         self.frame.load_folder(self.folder)
@@ -501,6 +573,20 @@ class FolderFrameTests(unittest.TestCase):
 
 @unittest.skipUnless((Path(__file__).resolve().parents[1] / "ffmpeg.exe").is_file(), "Bundled FFmpeg required")
 class PreparationTests(unittest.TestCase):
+    def test_only_folders_of_ended_processes_are_reclaimed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent, wav = Path(directory), "0" * 64 + ".wav"
+            for name in ("sceneapp-audio-999999-old", "sceneapp-audio-4-running", "other-999999-old"):
+                (parent / name).mkdir()
+                (parent / name / wav).write_bytes(b"pcm")
+            kept = parent / "sceneapp-audio-999999-old" / "사용자 파일.wav"
+            kept.write_bytes(b"not ours")
+            with patch.object(scene_cache, "_process_running", side_effect=lambda pid: pid == 4):
+                scene_cache.clear_abandoned(parent)
+            self.assertEqual([p.name for p in kept.parent.iterdir()], [kept.name])
+            self.assertTrue((parent / "sceneapp-audio-4-running" / wav).exists())
+            self.assertTrue((parent / "other-999999-old" / wav).exists())
+
     def test_vbr_mp3_decodes_to_exact_pcm_timeline_preserving_source_and_cleans_cache(self):
         executable = Path(__file__).resolve().parents[1] / "ffmpeg.exe"
         with tempfile.TemporaryDirectory(prefix="scene-audio-test-") as directory:

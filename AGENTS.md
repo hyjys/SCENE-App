@@ -1,6 +1,6 @@
 # SCENE App 작업 지침
 
-SCENE 공연의 준비와 무대 진행을 위한 Windows 10/11 x64 앱이다. 이 파일은 Codex와 Claude Code의 공통 프로젝트 지침이다. Claude Code용 `CLAUDE.md`는 이 파일을 불러온다. 사용자 기능은 [README](README.md), 버전별 변경은 [CHANGELOG](CHANGELOG.md), 배포 소스와 라이선스는 [THIRD_PARTY_SOURCES](THIRD_PARTY_SOURCES.md)를 참고한다.
+SCENE 공연의 음원 준비·편집과 무대 진행을 위한 Windows 10/11 x64 앱이다. 이 파일은 Codex와 Claude Code의 공통 프로젝트 지침이다. Claude Code용 `CLAUDE.md`는 이 파일을 불러온다. 사용자 기능은 [README](README.md), 버전별 변경은 [CHANGELOG](CHANGELOG.md), 배포 소스와 라이선스는 [THIRD_PARTY_SOURCES](THIRD_PARTY_SOURCES.md)를 참고한다.
 
 ## 작업 시작
 
@@ -14,7 +14,10 @@ SCENE 공연의 준비와 무대 진행을 위한 Windows 10/11 x64 앱이다. �
 | --- | --- |
 | `scene_app.py`, `scene_stage.py` | CustomTkinter 진입점, 준비·무대 전환, 좌우 패널과 공개 Google Docs 텍스트 가져오기 |
 | `backend.py`, `scene_backend.py`, `scene_video.py` | 내장 `yt_dlp.YoutubeDL`, FFmpeg 변환, MIDI 미리듣기·MP3 변환과 작업 취소 |
-| `scene_audio.py` | 음원·영상 트리, MCI 재생, PCM 캐시, 볼륨·페이드와 파일별 증폭 설정 |
+| `scene_audio.py`, `scene_cache.py` | 음원·영상 트리, MCI 재생, 볼륨·페이드와 파일별 증폭 설정, 임시 PCM 캐시 폴더 |
+| `scene_library.py` | 큐 정렬, BGM·SFX 딱지, `.scene-audio.json`, 원본을 보관하는 파일 교체·복원 |
+| `scene_editor.py`, `scene_wave_view.py`, `scene_waveform.py` | 편집 모드 화면과 작업 관리, 음파 표시, 비파괴 컷 편집 |
+| `scene_leveler.py`, `scene_loudness.py` | 음파 크기 맞추기 화면, EBU R128 분석과 일괄 변환·되돌리기 |
 | `scene_script.py` | TXT/DOCX/PDF 대본 뷰어, 표시 저장과 GO 큐 |
 | `scene_web.py` | `tkwebview` 기반 WebView2, Runtime 검사, 브라우저 프로필과 네이티브 세션 정리 |
 | `scene_blackscreen.py`, `scene_projector.py` | Win32 보조 화면 암전, FFmpeg 영상 출력과 출력 세션 정리 |
@@ -29,6 +32,10 @@ SCENE 공연의 준비와 무대 진행을 위한 Windows 10/11 x64 앱이다. �
 - 무대 모드는 최대화 창이다. 암전과 프로젝터 제어는 무대 우하단에 둔다. 암전은 SCENE BlackScreen 1.0의 Win32 검정 오버레이 방식이다. 주 화면을 제외하고 `DISPLAY2`를 우선하며, 보조 화면 분리·재연결과 Alt+F4 해제 동작을 보존한다. 암전을 켜면 영상을 정지한다. 준비 모드 복귀 시 음원과 프로젝터 영상을 정리한다.
 - 음원·영상은 선택 폴더의 파일을 먼저 표시하고 하위 폴더를 이름순으로 접을 수 있게 묶는다. 각 폴더 안에서는 `Decimal` BGM 번호순(`1`, `2`, `2.5`, `10`)을 유지한다. 중첩 폴더를 탐색할 때 symlink·junction을 건너뛴다. 개별 설정은 각 파일이 실제로 속한 디렉터리의 `.scene-audio.json`에 파일명으로 저장한다. 폴더 전환 뒤 이전 폴더의 재생 중 음원을 편집하는 경우와 다른 폴더의 동명 파일을 구분한다.
 - v0.8의 파일별 증폭은 음원 설정에서 0~1000%로 지정하며 기본 100%는 원본 음량이다. 원본을 보존하고 FFmpeg로 준비한 임시 PCM 재생 캐시에 적용한다. 일반 재생 볼륨과 페이드 시작·종료 볼륨은 0~100% 범위를 유지한다. 캐시는 경로·원본 변경 여부·증폭값을 구분하고, 준비 중인 재생 요청도 해당 증폭값과 일치해야 한다. 기존 설정에 증폭값이 없으면 기본값을 사용한다.
+- 편집 모드의 결과는 `backend.mp3_command`로 만든 준비 모드와 같은 MP3 VBR 2다. 파일을 바꿀 때는 `scene_library.replace_media`로 원본을 같은 폴더의 `.scene-originals`에 옮기고 설정 항목을 이어 준다. 이 폴더는 목록에서 제외하고 자동으로 지우지 않는다. 컷 편집은 저장 전까지 원본을 바꾸지 않으며, 열었던 원본이 바뀌었으면 교체를 거부한다.
+- 음파 크기 맞추기는 같은 딱지끼리만 하고, 하나라도 실패·취소되면 전체를 되돌린다. 변환한 파일의 증폭은 소리에 반영했으므로 100%로 되돌린다. 교체 중에는 모드 전환과 종료를 막거나 끝날 때까지 기다린다.
+- 딱지는 `sfx`·`se` 파일명, 효과음 폴더, `bgm` 파일명 순으로 자동 구분하고, 직접 지정한 값은 `.scene-audio.json`의 `category`에 둔다. BGM은 파랑, SFX는 주황을 모든 화면에서 같게 쓴다.
+- 화면·오류 문구는 `i18n.tr()`에 한국어로 쓰고 `ui_translations.py`에 영어를 함께 추가한다. 빠진 번역은 `tests/test_i18n.py`가 찾는다. CI는 영어 Windows이므로 한국어 문구를 확인하는 테스트는 `set_language("ko")`를 먼저 호출한다.
 - 대본의 TXT/DOCX/PDF 원본을 보존하고 표시와 큐를 `<원본 파일명>.scene.json`에 저장한다. 원본 변경 시 이전 좌표·범위를 적용하지 않는 검사와 재저장 전 백업을 유지한다. 큐는 사용자가 **GO**를 누를 때 실행하며 문서 열기·스크롤·큐 선택은 탐색으로 남긴다. 같은 번호나 이름이 여럿이면 파일명 또는 상대 경로로 대상을 특정할 수 있게 한다.
 - 음향과 대본의 로컬·웹 선택 및 URL은 독립적이다. 웹 엔진은 `tkwebview==0.3.0`과 Edge WebView2 Runtime이다. Runtime이 없을 때의 안내와 외부 브라우저, 공개 Docs 텍스트 가져오기를 유지한다. WebView2 컨트롤러를 Tk 호스트보다 먼저 해제하고, 숨긴 패널은 URL을 보존한 채 웹 세션을 정리한다.
 - Tk UI 변경은 메인 스레드에서 큐 또는 `after`로 처리한다. 작은 화면에서도 대본 본문과 오디오 큐 목록을 사용할 수 있도록 높이 배분을 검증한다. 작업 종료·취소 시 작업 스레드, 프로세스, 임시 재생 파일의 수명도 확인한다.
@@ -62,6 +69,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -BuildInstaller 
 
 - `-BuildInstaller`에는 Inno Setup 7 이상이 필요하며 `-InnoCompiler`로 `ISCC.exe`를 지정할 수 있다. `installer/sceneapp.iss`의 기존 AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, 사용자별 기본 설치, `lzma2/ultra64`, solid 압축, 별도 LZMA 프로세스와 블록 스레드 4개를 유지한다.
 - 업데이터는 `hyjys/SCENE-App`의 숫자 버전 정식 릴리스와 `sceneapp-{version}-windows-x64.exe`, `sceneapp-{version}-windows-x64-setup.exe`를 인식한다. 공식 자산 URL, 크기, 제공된 SHA-256 검사를 유지한다. 설치는 준비 모드에서 사용자가 명시적으로 시작한다.
-- 버전을 올릴 때 `ui_theme.py`, `version_info.txt`, `installer/sceneapp.iss`, `tools/package_variants.py`, `tools/package_dependency_sources.py`, `tools/verify_releases.py`와 배포 문서를 함께 확인한다. `rg -n '0\.8'`로 버전이 고정된 아카이브 이름, 내부 경로, manifest 검증과 대응 소스 링크를 찾는다. Windows 버전 리소스의 숫자와 문자열 버전도 함께 확인한다.
+- 버전을 올릴 때 `ui_theme.py`, `version_info.txt`, `installer/sceneapp.iss`, `tools/package_variants.py`, `tools/package_dependency_sources.py`, `tools/verify_releases.py`와 배포 문서를 함께 확인한다. `rg -n '1\.0'`으로 버전이 고정된 아카이브 이름, 내부 경로, manifest 검증과 대응 소스 링크를 찾는다. Windows 버전 리소스의 숫자와 문자열 버전도 함께 확인한다.
 - `.github/workflows/build.yml`은 수동으로 빌드·검증하고 Actions 아티팩트를 올린다. 릴리스에는 설치 EXE, `scene-app.zip`, `SCENE-App-v<버전>-source.zip`, `third-party-python-sources-v<버전>.zip`, `third-party-midi-sources-v<버전>.zip`을 함께 제공한다. 개별 `.sha256`과 릴리스 검증 JSON을 확인한다.
 - GPLv3 이상과 PyMuPDF/MuPDF의 AGPLv3, FluidSynth의 LGPL-2.1-or-later, FluidR3 사운드폰트 및 각 구성요소의 라이선스·대응 소스 안내를 유지한다.

@@ -16,8 +16,10 @@ def is_midi_source(source: str | Path) -> bool:
     return Path(source).suffix.lower() in {".mid", ".midi"}
 
 
-def scene_output_name(number: str, title: str) -> str:
+def scene_output_name(number: str, title: str, category: str = "bgm") -> str:
     """Keep integer/decimal cue text, with at most 12 digits excluding the dot."""
+    if category not in {"bgm", "sfx"}:
+        raise ValueError(f"Unknown cue category: {category}")
     number = number.strip()
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", number) or len(number.replace(".", "")) > 12:
         raise backend.AppError(tr("음향 번호를 소수점 제외 1~12자리 숫자로 입력해 주세요. (예: 13.5)"))
@@ -30,7 +32,7 @@ def scene_output_name(number: str, title: str) -> str:
         raise backend.AppError(tr("저장할 음향 제목을 입력해 주세요."))
     # Leave room for the working directory and a duplicate-name suffix even
     # on Windows systems without long-path support. Count UTF-16 code units.
-    prefix = f"bgm{number}_"
+    prefix = f"{category}{number}_"
     budget = 120 - len(prefix) - len(".mp3")
     title = title.encode("utf-16-le", errors="replace")[:budget * 2].decode("utf-16-le", errors="ignore").rstrip(" .")
     return f"{prefix}{title}.mp3"
@@ -65,9 +67,10 @@ def _select_audio(info: backend.MediaInfo, runner: backend.ProcessRunner) -> bac
     return selected
 
 
-def download_scene_audio(url: str, number: str, title: str, runner: backend.ProcessRunner) -> Path:
+def download_scene_audio(url: str, number: str, title: str, runner: backend.ProcessRunner, *,
+                         category: str = "bgm") -> Path:
     """Fetch once, choose the highest reported audio-only bitrate, then Make MP3."""
-    output_name = scene_output_name(number, title)
+    output_name = scene_output_name(number, title, category)
     runner.check_cancelled()
     backend._validate_url(url)
     backend._executable("ffmpeg.exe")
@@ -159,9 +162,10 @@ def render_midi_preview(source: Path, destination: Path, runner: backend.Process
         raise backend.AppError(tr("FluidSynth로 MIDI를 합성할 수 없습니다.\n{error}", error=exc)) from exc
 
 
-def convert_scene_file(source: Path, number: str, title: str, runner: backend.ProcessRunner) -> Path:
+def convert_scene_file(source: Path, number: str, title: str, runner: backend.ProcessRunner, *,
+                       category: str = "bgm") -> Path:
     """Convert a local media file using the original Make MP3 codec settings."""
-    output_name = scene_output_name(number, title)
+    output_name = scene_output_name(number, title, category)
     runner.check_cancelled()
     midi = is_midi_source(source)
     source = _read_local_audio(source)
@@ -181,7 +185,7 @@ def convert_scene_file(source: Path, number: str, title: str, runner: backend.Pr
         runner.emit("progress", None)
         runner.emit("log", tr("FFmpeg: MP3 (libmp3lame, VBR 2) · 원본 파일 보존"))
         runner.progress_duration = None
-        runner.run(backend._ffmpeg_command(None, audio_input, converted, True, False, False), cwd=work_dir)
+        runner.run(backend.mp3_command(audio_input, converted), cwd=work_dir)
         if not converted.is_file() or not converted.stat().st_size:
             raise backend.AppError(tr("FFmpeg가 MP3 결과 파일을 만들지 못했습니다."))
         runner.check_cancelled()

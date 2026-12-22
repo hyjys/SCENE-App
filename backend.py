@@ -489,8 +489,20 @@ def _download_format(info: MediaInfo, fmt: MediaFormat, work_dir: Path, runner: 
     raise AppError(tr("다운로드된 {kind} 파일을 찾을 수 없습니다.", kind=kind_name))
 
 
+def mp3_command(source: Path, output: Path, *, filters: str = "", overwrite: bool = False) -> list[str]:
+    """The one definition of SCENE's MP3 quality, shared by every mode that saves audio."""
+    command = [str(_executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "warning",
+               "-nostdin", "-y" if overwrite else "-n", "-nostats", "-progress", "pipe:1", "-stats_period", "0.25",
+               "-i", str(source), "-map", "0:a:0", "-vn"]
+    if filters:
+        command += ["-af", filters]
+    return command + ["-c:a", "libmp3lame", "-q:a", "2", str(output)]
+
+
 def _ffmpeg_command(video_path: Path | None, audio_path: Path | None, output_path: Path,
                     make_mp3: bool, make_mp4: bool, fast: bool) -> list[str]:
+    if audio_path and make_mp3 and not video_path:
+        return mp3_command(audio_path, output_path)
     command = [str(_executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "warning",
                "-nostdin", "-n", "-nostats", "-progress", "pipe:1", "-stats_period", "0.25"]
     if video_path:
@@ -512,8 +524,7 @@ def _ffmpeg_command(video_path: Path | None, audio_path: Path | None, output_pat
         else:
             command += ["-c", "copy"]
     elif audio_path:
-        command += ["-map", "0:a:0", "-vn"]
-        command += ["-c:a", "libmp3lame", "-q:a", "2"] if make_mp3 else ["-c:a", "copy"]
+        command += ["-map", "0:a:0", "-vn", "-c:a", "copy"]
     command += [str(output_path)]
     return command
 

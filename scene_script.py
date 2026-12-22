@@ -30,10 +30,8 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
-import tempfile
 import tkinter as tk
 from tkinter import colorchooser, filedialog
 from typing import Callable
@@ -41,6 +39,8 @@ import uuid
 
 import customtkinter as ctk
 
+from i18n import tr
+from scene_settings import atomic_write_json
 from ui_theme import FONT_FAMILY, button, font, label
 
 
@@ -70,7 +70,7 @@ def read_script(path: str | Path) -> ScriptDocument:
     """Read text without changing the original, retaining DOCX run styles/order."""
     path = Path(path).expanduser().resolve()
     if not path.is_file():
-        raise ScriptError("대본 파일을 찾을 수 없습니다.")
+        raise ScriptError(tr("대본 파일을 찾을 수 없습니다."))
     data = path.read_bytes()
     document = ScriptDocument(path, hashlib.sha256(data).hexdigest())
     if path.suffix.lower() in {".txt", ".text"}:
@@ -82,7 +82,7 @@ def read_script(path: str | Path) -> ScriptDocument:
             except UnicodeError:
                 continue
         else:
-            raise ScriptError("텍스트 인코딩을 읽을 수 없습니다. UTF-8로 저장해 주세요.")
+            raise ScriptError(tr("텍스트 인코딩을 읽을 수 없습니다. UTF-8로 저장해 주세요."))
         document.text = document.text.replace("\r\n", "\n").replace("\r", "\n")
     elif path.suffix.lower() == ".docx":
         try:
@@ -90,7 +90,7 @@ def read_script(path: str | Path) -> ScriptDocument:
             from docx.table import Table
             from docx.text.paragraph import Paragraph
         except ImportError as exc:
-            raise ScriptError("DOCX 보기에 python-docx가 필요합니다.") from exc
+            raise ScriptError(tr("DOCX 보기에 python-docx가 필요합니다.")) from exc
         try:
             source = Document(path)
             chunks: list[str] = []
@@ -139,9 +139,9 @@ def read_script(path: str | Path) -> ScriptDocument:
             blocks(source)
             document.text = "".join(chunks)
         except Exception as exc:
-            raise ScriptError(f"DOCX를 읽을 수 없습니다: {exc}") from exc
+            raise ScriptError(tr("DOCX를 읽을 수 없습니다: {error}", error=exc)) from exc
     elif path.suffix.lower() != ".pdf":
-        raise ScriptError("TXT, DOCX, PDF 대본을 선택해 주세요.")
+        raise ScriptError(tr("TXT, DOCX, PDF 대본을 선택해 주세요."))
     return document
 
 
@@ -152,35 +152,35 @@ def annotation_path(document: ScriptDocument) -> Path:
 def validate_annotation(item: dict, document: ScriptDocument) -> dict:
     """Validate persisted input before it reaches Tk tags or cue callbacks."""
     if not isinstance(item, dict) or item.get("kind") not in {"highlight", "color", "cue"}:
-        raise ScriptError("지원하지 않는 대본 표시 형식입니다.")
+        raise ScriptError(tr("지원하지 않는 대본 표시 형식입니다."))
     item = dict(item)
     if not isinstance(item.get("id"), str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", item["id"]):
-        raise ScriptError("대본 표시 ID가 잘못되었습니다.")
+        raise ScriptError(tr("대본 표시 ID가 잘못되었습니다."))
     if document.path.suffix.lower() == ".pdf":
         if type(item.get("page")) is not int or item["page"] < 0:
-            raise ScriptError("PDF 표시 페이지가 잘못되었습니다.")
+            raise ScriptError(tr("PDF 표시 페이지가 잘못되었습니다."))
         rect = item.get("rect")
         if (not isinstance(rect, list) or len(rect) != 4
                 or any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in rect)
                 or rect[0] >= rect[2] or rect[1] >= rect[3]):
-            raise ScriptError("PDF 표시 범위가 잘못되었습니다.")
+            raise ScriptError(tr("PDF 표시 범위가 잘못되었습니다."))
     elif (type(item.get("start")) is not int or type(item.get("end")) is not int
           or not 0 <= item["start"] < item["end"] <= len(document.text)):
-        raise ScriptError("대본 표시의 글자 범위가 잘못되었습니다.")
+        raise ScriptError(tr("대본 표시의 글자 범위가 잘못되었습니다."))
     if item["kind"] == "cue":
         if item.get("action") not in ACTIONS or not isinstance(item.get("target"), str):
-            raise ScriptError("오디오 큐의 동작 또는 대상이 잘못되었습니다.")
+            raise ScriptError(tr("오디오 큐의 동작 또는 대상이 잘못되었습니다."))
         item["target"] = item["target"].strip()
         if len(item["target"]) > 300:
-            raise ScriptError("오디오 큐 대상이 너무 깁니다.")
+            raise ScriptError(tr("오디오 큐 대상이 너무 깁니다."))
         if item["action"] in {"volume", "seek"}:
             value = item.get("value")
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-                raise ScriptError("볼륨·재생 위치는 0 이상의 유한한 숫자여야 합니다.")
+                raise ScriptError(tr("볼륨·재생 위치는 0 이상의 유한한 숫자여야 합니다."))
             if item["action"] == "volume" and value > 100:
-                raise ScriptError("볼륨은 0~100% 범위로 입력해 주세요.")
+                raise ScriptError(tr("볼륨은 0~100% 범위로 입력해 주세요."))
     elif not isinstance(item.get("color"), str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", item["color"]):
-        raise ScriptError("표시 색상은 #RRGGBB 형식이어야 합니다.")
+        raise ScriptError(tr("표시 색상은 #RRGGBB 형식이어야 합니다."))
     return item
 
 
@@ -191,35 +191,25 @@ def load_annotations(document: ScriptDocument) -> list[dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("version") != 1:
-            raise ScriptError("지원하지 않는 대본 표시 파일 버전입니다.")
+            raise ScriptError(tr("지원하지 않는 대본 표시 파일 버전입니다."))
         if data.get("document_sha256") != document.digest:
-            raise ScriptError("대본 원본이 변경되어 이전 표시를 적용하지 않았습니다. 표시 파일을 확인해 주세요.")
+            raise ScriptError(tr("대본 원본이 변경되어 이전 표시를 적용하지 않았습니다. 표시 파일을 확인해 주세요."))
         items = data.get("annotations")
         if not isinstance(items, list) or len(items) > 10000:
-            raise ScriptError("대본 표시 목록이 잘못되었습니다.")
+            raise ScriptError(tr("대본 표시 목록이 잘못되었습니다."))
         result = [validate_annotation(item, document) for item in items]
         if len({item["id"] for item in result}) != len(result):
-            raise ScriptError("대본 표시 ID가 중복되었습니다.")
+            raise ScriptError(tr("대본 표시 ID가 중복되었습니다."))
         return result
     except (OSError, ValueError, TypeError) as exc:
-        raise ScriptError(f"대본 표시 파일을 읽을 수 없습니다: {exc}") from exc
+        raise ScriptError(tr("대본 표시 파일을 읽을 수 없습니다: {error}", error=exc)) from exc
 
 
 def save_annotations(document: ScriptDocument, annotations: list[dict]) -> None:
     """Atomically publish sidecar notes; never rewrite a script or its PDF."""
     items = [validate_annotation(item, document) for item in annotations]
     payload = {"version": 1, "document_sha256": document.digest, "annotations": items}
-    destination = annotation_path(document)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent,
-                                         prefix=".scene-notes-", suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            json.dump(payload, stream, ensure_ascii=False, indent=2)
-        os.replace(temporary, destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write_json(annotation_path(document), payload)
 
 
 class CTkPDFViewer(ctk.CTkFrame):
@@ -231,19 +221,19 @@ class CTkPDFViewer(ctk.CTkFrame):
             import pymupdf as fitz
         except ImportError as exc:
             self.destroy()
-            raise ScriptError("PDF 보기에 PyMuPDF가 필요합니다.") from exc
+            raise ScriptError(tr("PDF 보기에 PyMuPDF가 필요합니다.")) from exc
         self._fitz = fitz
         try:
             self.document = fitz.open(str(file))
             if self.document.needs_pass:
                 self.document.close()
-                raise ScriptError("암호가 설정된 PDF입니다. 암호를 해제한 사본을 선택해 주세요.")
+                raise ScriptError(tr("암호가 설정된 PDF입니다. 암호를 해제한 사본을 선택해 주세요."))
             if not len(self.document):
                 self.document.close()
-                raise ScriptError("PDF에 페이지가 없습니다.")
+                raise ScriptError(tr("PDF에 페이지가 없습니다."))
         except Exception as exc:
             self.destroy()
-            raise ScriptError(f"PDF를 열 수 없습니다: {exc}") from exc
+            raise ScriptError(tr("PDF를 열 수 없습니다: {error}", error=exc)) from exc
         self.on_error = on_error or (lambda _message: None)
         self.on_cue_selected = on_cue_selected or (lambda _id: None)
         self.page = 0
@@ -259,10 +249,10 @@ class CTkPDFViewer(ctk.CTkFrame):
         nav = ctk.CTkFrame(self, fg_color="transparent")
         nav.grid(row=0, column=0, columnspan=2, sticky="ew", pady=4)
         nav.columnconfigure(1, weight=1)
-        button(nav, text="◀ 이전", compact=True, command=lambda: self.show_page(self.page - 1)).grid(row=0, column=0)
+        button(nav, text=tr("◀ 이전"), compact=True, command=lambda: self.show_page(self.page - 1)).grid(row=0, column=0)
         self.page_var = tk.StringVar(self)
         label(nav, textvariable=self.page_var, muted=True).grid(row=0, column=1, padx=8)
-        button(nav, text="다음 ▶", compact=True, command=lambda: self.show_page(self.page + 1)).grid(row=0, column=2)
+        button(nav, text=tr("다음 ▶"), compact=True, command=lambda: self.show_page(self.page + 1)).grid(row=0, column=2)
         self.canvas = tk.Canvas(self, bg="#dce3ed", highlightthickness=0)
         self.canvas.grid(row=1, column=0, sticky="nsew")
         scrollbar = ctk.CTkScrollbar(self, command=self.canvas.yview)
@@ -340,9 +330,9 @@ class CTkPDFViewer(ctk.CTkFrame):
                                         font=(FONT_FAMILY, 11, "bold"), tags=(tag,))
                 self.canvas.tag_bind(tag, "<Button-1>", lambda _event, key=item["id"]: self.on_cue_selected(key))
             self._draw_selection()
-            self.page_var.set(f"{self.page + 1} / {len(self.document)} 쪽 · {self.zoom * 100:.0f}%")
+            self.page_var.set(tr("{page} / {pages} 쪽 · {zoom}%", page=self.page + 1, pages=len(self.document), zoom=round(self.zoom * 100)))
         except Exception as exc:
-            self.on_error(f"PDF 페이지를 표시할 수 없습니다: {exc}")
+            self.on_error(tr("PDF 페이지를 표시할 수 없습니다: {error}", error=exc))
 
     def _canvas_rect(self, rect):
         return [10 + rect[0] * self.image_size[0], 5 + rect[1] * self.image_size[1],
@@ -409,15 +399,15 @@ class ScriptViewerFrame(ctk.CTkFrame):
         header.columnconfigure(0, weight=1)
         self.name_var = tk.StringVar(self, "TXT · DOCX · PDF")
         label(header, textvariable=self.name_var, size=14, bold=True, wraplength=260).grid(row=0, column=0, sticky="w")
-        button(header, text="대본 열기", compact=True, command=self.open_file).grid(row=0, column=1)
+        button(header, text=tr("대본 열기"), compact=True, command=self.open_file).grid(row=0, column=1)
         toolbar = ctk.CTkFrame(self, fg_color="#f3f6fa")
         toolbar.grid(row=2, column=0, sticky="ew", padx=12, pady=6)
         button(toolbar, text="A−", compact=True, command=lambda: self._resize_font(-2)).grid(row=0, column=0, padx=3, pady=5)
         button(toolbar, text="A+", compact=True, command=lambda: self._resize_font(2)).grid(row=0, column=1, padx=3, pady=5)
-        button(toolbar, text="형광펜", compact=True, command=lambda: self._add_style("highlight")).grid(row=0, column=2, padx=3, pady=5)
-        button(toolbar, text="글자색", compact=True, command=lambda: self._add_style("color")).grid(row=0, column=3, padx=3, pady=5)
-        button(toolbar, text="♪ 오디오 큐 추가", compact=True, accent=True, command=self._add_cue).grid(row=1, column=0, columnspan=2, sticky="ew", padx=3, pady=(0, 5))
-        button(toolbar, text="선택 표시 지우기", compact=True, command=self._remove_selection).grid(row=1, column=2, columnspan=2, sticky="ew", padx=3, pady=(0, 5))
+        button(toolbar, text=tr("형광펜"), compact=True, command=lambda: self._add_style("highlight")).grid(row=0, column=2, padx=3, pady=5)
+        button(toolbar, text=tr("글자색"), compact=True, command=lambda: self._add_style("color")).grid(row=0, column=3, padx=3, pady=5)
+        button(toolbar, text=tr("♪ 오디오 큐 추가"), compact=True, accent=True, command=self._add_cue).grid(row=1, column=0, columnspan=2, sticky="ew", padx=3, pady=(0, 5))
+        button(toolbar, text=tr("선택 표시 지우기"), compact=True, command=self._remove_selection).grid(row=1, column=2, columnspan=2, sticky="ew", padx=3, pady=(0, 5))
         for column in range(4):
             toolbar.columnconfigure(column, weight=1)
         self.body = ctk.CTkFrame(self, fg_color="transparent")
@@ -427,13 +417,13 @@ class ScriptViewerFrame(ctk.CTkFrame):
         self.textbox = ctk.CTkTextbox(self.body, wrap="word", font=font(self.font_size),
                                       fg_color="#fcfdff", text_color="#17253d")
         self.textbox.grid(row=0, column=0, sticky="nsew")
-        self.textbox.insert("1.0", "대본을 열어 주세요.\n\n글자를 드래그해 형광펜·글자색·오디오 큐를 추가할 수 있습니다.\nPDF는 페이지 위에서 사각형으로 범위를 선택합니다.\n\n오디오 큐는 아래 GO 버튼으로 실행합니다.")
+        self.textbox.insert("1.0", tr("대본을 열어 주세요.\n\n글자를 드래그해 형광펜·글자색·오디오 큐를 추가할 수 있습니다.\nPDF는 페이지 위에서 사각형으로 범위를 선택합니다.\n\n오디오 큐는 아래 GO 버튼으로 실행합니다."))
         self.textbox.configure(state="disabled")
         self.textbox._textbox.configure(exportselection=False)
-        self.status_var = tk.StringVar(self, "표시는 원본 옆 .scene.json 파일에 자동 저장됩니다.")
+        self.status_var = tk.StringVar(self, tr("표시는 원본 옆 .scene.json 파일에 자동 저장됩니다."))
         label(self, textvariable=self.status_var, size=11, muted=True, wraplength=500).grid(row=4, column=0, sticky="ew", padx=14, pady=(5, 0))
         self.cue_list = ctk.CTkScrollableFrame(self, height=48, fg_color="#eff5ff",
-            label_text="오디오 하이라이팅 · GO로 실행", label_font=font(12))
+            label_text=tr("오디오 하이라이팅 · GO로 실행"), label_font=font(12))
         # CTkScrollableFrame's scrollbar defaults to 200 px and otherwise forces
         # a taller grid row even when the canvas height is set to a small value.
         self.cue_list._scrollbar.configure(height=48)
@@ -456,9 +446,9 @@ class ScriptViewerFrame(ctk.CTkFrame):
         if self._closed:
             return
         if path is None:
-            path = filedialog.askopenfilename(parent=self, title="대본 선택", filetypes=[
-                ("대본", "*.txt *.docx *.pdf"), ("텍스트", "*.txt"),
-                ("Word 문서", "*.docx"), ("PDF", "*.pdf")])
+            path = filedialog.askopenfilename(parent=self, title=tr("대본 선택"), filetypes=[
+                (tr("대본"), "*.txt *.docx *.pdf"), (tr("텍스트"), "*.txt"),
+                (tr("Word 문서"), "*.docx"), ("PDF", "*.pdf")])
         if not path:
             return
         try:
@@ -498,7 +488,7 @@ class ScriptViewerFrame(ctk.CTkFrame):
             self.textbox.yview_moveto(0)
         self._apply_styles()
         self._refresh_cues()
-        self.status_var.set(annotation_error or "범위 선택 → 표시 추가 · 오디오 큐는 GO로 실행합니다.")
+        self.status_var.set(annotation_error or tr("범위 선택 → 표시 추가 · 오디오 큐는 GO로 실행합니다."))
 
     def _resize_font(self, step):
         self.font_size = max(10, min(48, self.font_size + step))
@@ -546,22 +536,22 @@ class ScriptViewerFrame(ctk.CTkFrame):
 
     def _selection(self, *, allow_page=False):
         if self.document is None:
-            raise ScriptError("대본을 먼저 열어 주세요.")
+            raise ScriptError(tr("대본을 먼저 열어 주세요."))
         if self.pdf is not None:
             rect = self.pdf.selection
             if rect is None and allow_page:
                 rect = [0.02, 0.02, .98, .08]
             if rect is None:
-                raise ScriptError("PDF 위에서 드래그해 표시할 범위를 선택해 주세요.")
+                raise ScriptError(tr("PDF 위에서 드래그해 표시할 범위를 선택해 주세요."))
             return {"page": self.pdf.page, "rect": list(rect)}
         ranges = self.textbox._textbox.tag_ranges("sel")
         if len(ranges) != 2:
-            raise ScriptError("대본에서 표시할 글자를 드래그해 선택해 주세요.")
+            raise ScriptError(tr("대본에서 표시할 글자를 드래그해 선택해 주세요."))
         text = self.textbox._textbox
         start = len(text.get("1.0", ranges[0]))
         end = min(len(self.document.text), len(text.get("1.0", ranges[1])))
         if start >= end:
-            raise ScriptError("한 글자 이상 선택해 주세요.")
+            raise ScriptError(tr("한 글자 이상 선택해 주세요."))
         return {"start": start, "end": end}
 
     def _persist(self):
@@ -575,10 +565,10 @@ class ScriptViewerFrame(ctk.CTkFrame):
                         stream.write(original.read_bytes())
                 self._annotation_backup_needed = False
             save_annotations(self.document, self.annotations)
-            self.status_var.set("대본 표시를 저장했습니다." + (f" 이전 표시 백업: {backup.name}" if backup else " 원본 파일은 그대로 유지됩니다."))
+            self.status_var.set(tr("대본 표시를 저장했습니다.") + (tr(" 이전 표시 백업: {name}", name=backup.name) if backup else tr(" 원본 파일은 그대로 유지됩니다.")))
             return True
         except (OSError, ScriptError) as exc:
-            self._error(f"표시를 저장하지 못했습니다: {exc}")
+            self._error(tr("표시를 저장하지 못했습니다: {error}", error=exc))
             return False
 
     def _add_style(self, kind):
@@ -588,7 +578,7 @@ class ScriptViewerFrame(ctk.CTkFrame):
             self._error(str(exc))
             return
         color = colorchooser.askcolor("#fff59d" if kind == "highlight" else "#dc2626",
-                                     parent=self, title="형광펜 색" if kind == "highlight" else "글자색")[1]
+                                     parent=self, title=tr("형광펜 색") if kind == "highlight" else tr("글자색"))[1]
         if not color:
             return
         item = {"id": uuid.uuid4().hex, "kind": kind, "color": color, **selected}
@@ -603,26 +593,26 @@ class ScriptViewerFrame(ctk.CTkFrame):
             self._error(str(exc))
             return
         window = ctk.CTkToplevel(self)
-        window.title("오디오 하이라이팅 추가")
+        window.title(tr("오디오 하이라이팅 추가"))
         window.geometry("390x370")
         window.transient(self.winfo_toplevel())
         window.resizable(False, False)
         window.columnconfigure(0, weight=1)
-        label(window, text="BGM 번호 또는 목록의 파일명", bold=True).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 4))
-        target = ctk.CTkEntry(window, font=font(), placeholder_text="예: 2, bgm2_song.mp3")
+        label(window, text=tr("BGM 번호 또는 목록의 파일명"), bold=True).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 4))
+        target = ctk.CTkEntry(window, font=font(), placeholder_text=tr("예: 2, bgm2_song.mp3"))
         target.grid(row=1, column=0, sticky="ew", padx=20)
-        action = ctk.CTkOptionMenu(window, values=list(ACTIONS.values()), font=font())
+        action = ctk.CTkOptionMenu(window, values=[tr(name) for name in ACTIONS.values()], font=font())
         action.grid(row=2, column=0, sticky="ew", padx=20, pady=12)
-        value_label = label(window, text="수치 입력 (볼륨 % / 재생 위치 초)", muted=True)
+        value_label = label(window, text=tr("수치 입력 (볼륨 % / 재생 위치 초)"), muted=True)
         value_label.grid(row=3, column=0, sticky="w", padx=20)
-        value_entry = ctk.CTkEntry(window, font=font(), placeholder_text="예: 50 (%) 또는 12.5 (초)", state="disabled")
+        value_entry = ctk.CTkEntry(window, font=font(), placeholder_text=tr("예: 50 (%) 또는 12.5 (초)"), state="disabled")
         value_entry.grid(row=4, column=0, sticky="ew", padx=20, pady=(2, 10))
         action.configure(command=lambda choice: value_entry.configure(
-            state="normal" if choice in (ACTIONS["volume"], ACTIONS["seek"]) else "disabled"))
-        label(window, text="대상을 비우면 현재 음원에 적용합니다.\n큐는 추가 후 GO 버튼으로 실행합니다.", muted=True).grid(row=5, column=0, sticky="w", padx=20)
+            state="normal" if choice in (tr(ACTIONS["volume"]), tr(ACTIONS["seek"])) else "disabled"))
+        label(window, text=tr("대상을 비우면 현재 음원에 적용합니다.\n큐는 추가 후 GO 버튼으로 실행합니다."), muted=True).grid(row=5, column=0, sticky="w", padx=20)
 
         def add():
-            key = next(key for key, value in ACTIONS.items() if value == action.get())
+            key = next(key for key, value in ACTIONS.items() if tr(value) == action.get())
             item = {"id": uuid.uuid4().hex, "kind": "cue", "action": key,
                     "target": target.get().strip(), **selected}
             try:
@@ -630,7 +620,7 @@ class ScriptViewerFrame(ctk.CTkFrame):
                     item["value"] = float(value_entry.get())
                 item = validate_annotation(item, self.document)
             except (ValueError, ScriptError) as exc:
-                self._error(f"큐 수치를 확인해 주세요: {exc}")
+                self._error(tr("큐 수치를 확인해 주세요: {error}", error=exc))
                 value_entry.focus_set()
                 return
             self.annotations.append(item)
@@ -639,7 +629,7 @@ class ScriptViewerFrame(ctk.CTkFrame):
             self._refresh_cues()
             window.destroy()
 
-        button(window, text="큐 추가", accent=True, command=add).grid(row=6, column=0, sticky="ew", padx=20, pady=15)
+        button(window, text=tr("큐 추가"), accent=True, command=add).grid(row=6, column=0, sticky="ew", padx=20, pady=15)
         target.focus_set()
 
     def _remove_selection(self):
@@ -662,7 +652,8 @@ class ScriptViewerFrame(ctk.CTkFrame):
         self._selected_cue = key
         cue = next((item for item in self.annotations if item["id"] == key), None)
         if cue is not None:
-            self.status_var.set(f"선택한 큐: {cue['target'] or '현재 음원'} · {ACTIONS[cue['action']]} · 아래 GO로 실행")
+            self.status_var.set(tr("선택한 큐: {target} · {action} · 아래 GO로 실행",
+                                   target=cue["target"] or tr("현재 음원"), action=tr(ACTIONS[cue["action"]])))
 
     def _show_cue(self, item):
         self._select_cue(item["id"])
@@ -681,9 +672,10 @@ class ScriptViewerFrame(ctk.CTkFrame):
                 self.on_cue(item["action"], item["target"], item["value"])
             else:
                 self.on_cue(item["action"], item["target"])
-            self.status_var.set(f"실행: {item['target'] or '현재 음원'} · {ACTIONS[item['action']]}")
+            self.status_var.set(tr("실행: {target} · {action}", target=item["target"] or tr("현재 음원"),
+                                   action=tr(ACTIONS[item["action"]])))
         except Exception as exc:
-            self._error(f"큐를 실행할 수 없습니다: {exc}")
+            self._error(tr("큐를 실행할 수 없습니다: {error}", error=exc))
 
     def _delete_cue(self, key):
         self.annotations = [item for item in self.annotations if item["id"] != key]
@@ -697,15 +689,16 @@ class ScriptViewerFrame(ctk.CTkFrame):
         cues = [item for item in self.annotations if item["kind"] == "cue"]
         cues.sort(key=lambda item: (item.get("page", 0), item.get("start", item.get("rect", [0, 0])[1])))
         if not cues:
-            label(self.cue_list, text="대본 범위를 선택한 뒤 ♪ 오디오 큐 추가", muted=True, size=12).grid(row=0, column=0, sticky="w")
+            label(self.cue_list, text=tr("대본 범위를 선택한 뒤 ♪ 오디오 큐 추가"), muted=True, size=12).grid(row=0, column=0, sticky="w")
         for row, item in enumerate(cues):
-            location = f"{item['page'] + 1}쪽" if "page" in item else f"{self.document.text[:item['start']].count(chr(10)) + 1}행"
-            title = f"{location} · {item['target'] or '현재 음원'} · {ACTIONS[item['action']]}"
+            location = (tr("{number}쪽", number=item["page"] + 1) if "page" in item
+                        else tr("{number}행", number=self.document.text[:item["start"]].count("\n") + 1))
+            title = f"{location} · {item['target'] or tr('현재 음원')} · {tr(ACTIONS[item['action']])}"
             if item["action"] in {"volume", "seek"}:
-                title += f" {item['value']:g}{'%' if item['action'] == 'volume' else '초'}"
+                title += f" {item['value']:g}{'%' if item['action'] == 'volume' else tr('초')}"
             cue_label = label(self.cue_list, text=title, size=12, wraplength=260)
             cue_label.grid(row=row, column=0, sticky="w", padx=3, pady=3)
-            button(self.cue_list, text="위치", compact=True, command=lambda cue=item: self._show_cue(cue)).grid(row=row, column=1, padx=2, pady=3)
+            button(self.cue_list, text=tr("위치"), compact=True, command=lambda cue=item: self._show_cue(cue)).grid(row=row, column=1, padx=2, pady=3)
             go = button(self.cue_list, text="GO", compact=True, accent=True, command=lambda cue=item: self._execute_cue(cue))
             go.configure(width=44)
             go.grid(row=row, column=2, padx=2, pady=3)

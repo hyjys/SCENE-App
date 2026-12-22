@@ -9,10 +9,14 @@ import tkinter as tk
 import unittest
 from unittest.mock import Mock, patch
 
+from i18n import set_language
 from backend import AppError
 from scene_blackscreen import Monitor
 from scene_projector import ProjectorController, _DecodeJob, _Session, _decode, _prepare, _cleanup, _duration
 from tests.test_scene_audio import FakePlayer, Scheduler
+
+# Messages are asserted in Korean, whatever language Windows displays.
+set_language("ko")
 
 
 class ProjectorTimingTests(unittest.TestCase):

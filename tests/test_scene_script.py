@@ -7,8 +7,12 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from i18n import set_language
 from scene_script import (ScriptDocument, ScriptError, ScriptViewerFrame, annotation_path,
                           load_annotations, read_script, save_annotations, validate_annotation)
+
+# Messages are asserted in Korean, whatever language Windows displays.
+set_language("ko")
 
 
 class ScriptDocumentTests(unittest.TestCase):
@@ -123,7 +127,7 @@ class ScriptDocumentTests(unittest.TestCase):
         items = [{"id": "cue", "kind": "cue", "start": 0, "end": 2, "target": "1", "action": "stop"}]
         save_annotations(document, items)
         original = annotation_path(document).read_bytes()
-        with patch("scene_script.os.replace", side_effect=OSError("disk failure")):
+        with patch("scene_settings.Path.replace", side_effect=OSError("disk failure")):
             with self.assertRaises(OSError):
                 save_annotations(document, [])
         self.assertEqual(annotation_path(document).read_bytes(), original)

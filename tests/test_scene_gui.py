@@ -76,6 +76,37 @@ class SceneGuiTests(unittest.TestCase):
         self.app.number_var.set("007.50")
         self.assertEqual(self.app.filename_var.get(), "bgm007.50_오프닝.mp3")
 
+    def test_sfx_tag_names_the_file_and_reaches_the_worker(self):
+        self.app._select_category("sfx")
+        self.assertEqual(self.app.filename_var.get(), "sfx13_오프닝.mp3")
+        self.app.number_var.set("")
+        self.assertIn("sfx번호", self.app.filename_var.get())
+        self.app.number_var.set("13")
+        self.app.url_var.set("https://example.com/audio")
+        with patch.object(scene, "download_scene_audio", return_value=Path("sfx13_오프닝.mp3")) as download:
+            self.app._begin()
+            self.app._select_category("bgm")  # Later input belongs to the next file.
+            self.wait_for_job()
+        self.assertEqual(download.call_args.kwargs, {"category": "sfx"})
+
+    def test_one_failing_event_does_not_stop_the_app_from_responding(self):
+        with patch.object(self.app, "_handle_update_event", side_effect=RuntimeError("시험")):
+            self.app._events.put(("update_progress", (1, 2)))
+            self.app._events.put(("status", "계속 동작"))
+            deadline = time.monotonic() + 3
+            while self.app.status_var.get() != "계속 동작" and time.monotonic() < deadline:
+                self.app.update()
+        self.assertEqual(self.app.status_var.get(), "계속 동작")
+        self.assertEqual(len(self.callback_errors), 1)
+        self.callback_errors.clear()
+
+    def test_preparation_shortcuts_do_nothing_in_other_modes(self):
+        self.open_stage()
+        self.app._switch_mode()
+        self.app._focus_url()
+        self.assertEqual(self.app.notebook.get(), self.app.modes[0])
+        self.assertNotEqual(self.app.focus_get(), self.app.url_entry._entry)
+
     def test_stage_blackscreen_controls_follow_native_state(self):
         stage = self.open_stage()
         controller = Mock(running=False)
@@ -253,7 +284,7 @@ class SceneGuiTests(unittest.TestCase):
         started = threading.Event()
         release = threading.Event()
 
-        def operation(*_args):
+        def operation(*_args, **_options):
             started.set()
             release.wait(2)
             return Path("bgm13_오프닝.mp3")
@@ -286,7 +317,7 @@ class SceneGuiTests(unittest.TestCase):
     def test_cancel_is_delivered_to_runner_and_controls_recover(self):
         started = threading.Event()
 
-        def operation(_url, _number, _title, runner):
+        def operation(_url, _number, _title, runner, **_options):
             started.set()
             while not runner.cancelled:
                 time.sleep(0.01)

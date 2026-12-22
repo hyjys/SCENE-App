@@ -8,6 +8,7 @@ import sys
 import tkinter as tk
 
 from backend import AppError
+from i18n import tr
 
 
 WEBVIEW2_DOWNLOAD_URL = "https://developer.microsoft.com/microsoft-edge/webview2/#download-section"
@@ -35,10 +36,10 @@ def webview2_runtime_version() -> str | None:
 def create_browser(parent):
     """Lazily load tkwebview so local audio/scripts need no browser runtime."""
     if sys.platform != "win32":
-        raise AppError("앱 안의 웹 화면은 Windows에서 지원합니다. 브라우저에서 열기를 사용하세요.")
+        raise AppError(tr("앱 안의 웹 화면은 Windows에서 지원합니다. 브라우저에서 열기를 사용하세요."))
     if not webview2_runtime_version():
-        raise AppError("Microsoft Edge WebView2 Runtime이 필요합니다.\n"
-                       "WebView2 설치 버튼으로 설치한 뒤 열기를 다시 누르세요.\n" + WEBVIEW2_DOWNLOAD_URL)
+        raise AppError(tr("Microsoft Edge WebView2 Runtime이 필요합니다.\n"
+                       "WebView2 설치 버튼으로 설치한 뒤 열기를 다시 누르세요.\n") + WEBVIEW2_DOWNLOAD_URL)
 
     # Both stage panels share a writable, persistent profile, even in an
     # installed/frozen app whose executable directory may be read-only.
