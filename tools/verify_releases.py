@@ -21,7 +21,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.8"
+VERSION = "1.0"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VARIANTS = {
     "scene": ("scene-app.zip", "SCENE-App", "sceneapp.exe"),
@@ -195,6 +195,7 @@ def frozen_check(executable: Path, arguments: list[str], report_path: Path,
     require(report.get("customtkinter") == "6.0.0", "CustomTkinter was not bundled")
     if "--self-test" in arguments or "--self-test-language" in arguments:
         require(report.get("stage_available") is True, "Stage audio controls were not bundled")
+        require(report.get("editor_available") is True, "Edit mode was not bundled")
         require(report.get("script_available") is True, "Local script viewer was not bundled")
         require(report.get("pdf_available") is True, "PDF renderer was not bundled")
         require(report.get("web_engine") == "tkwebview", "Frozen app is using the wrong browser engine")

@@ -14,7 +14,7 @@ def _options(settings: dict) -> dict:
     try:
         return validate_settings(settings)
     except (ValueError, TypeError, AttributeError) as exc:
-        raise backend.AppError(f"영상 설정을 확인하세요.\n{exc}") from exc
+        raise backend.AppError(tr("영상 설정을 확인하세요.\n{error}", error=exc)) from exc
 
 
 def video_command(source: Path, audio: Path | None, output: Path, settings: dict) -> list[str]:
@@ -38,8 +38,8 @@ def video_command(source: Path, audio: Path | None, output: Path, settings: dict
                   "-c:a", "libmp3lame", "-q:a", "2", "-movflags", "+faststart", str(output)]
 
 
-def _produce(number, title, runner, settings, get_sources) -> Path:
-    name = Path(scene_output_name(number, title)).with_suffix(".mp4").name
+def _produce(number, title, runner, settings, get_sources, category) -> Path:
+    name = Path(scene_output_name(number, title, category)).with_suffix(".mp4").name
     runner.check_cancelled()
     settings = _options(settings)
     backend._executable("ffmpeg.exe")
@@ -50,26 +50,27 @@ def _produce(number, title, runner, settings, get_sources) -> Path:
         work = Path(tempfile.mkdtemp(prefix=".gui-yt-dlp-", dir=folder))
         source, audio = get_sources(work)
         output = work / "converted.mp4"
-        runner.emit("status", "프로젝터용 H.264 / MP3 영상 변환 중…")
+        runner.emit("status", tr("프로젝터용 H.264 / MP3 영상 변환 중…"))
         runner.emit("progress", None)
-        runner.emit("log", f"FFmpeg: {settings['video_encoder']} / {settings['video_preset']} + libmp3lame VBR 2 · 원본 파일 보존")
+        runner.emit("log", tr("FFmpeg: {encoder} / {preset} + libmp3lame VBR 2 · 원본 파일 보존",
+                              encoder=settings["video_encoder"], preset=settings["video_preset"]))
         runner.run(video_command(source, audio, output, settings), cwd=work)
         if not output.is_file() or not output.stat().st_size:
-            raise backend.AppError("FFmpeg가 영상 파일을 만들지 못했습니다.")
+            raise backend.AppError(tr("FFmpeg가 영상 파일을 만들지 못했습니다."))
         runner.check_cancelled()
         final = backend._publish_unique(output, folder, name, runner)
         try:
             backend._cleanup_work_dir(work, folder)
         except (OSError, backend.AppError):
-            runner.emit("log", f"임시 파일 정리가 필요합니다: {work}")
+            runner.emit("log", tr("임시 파일 정리가 필요합니다: {directory}", directory=work))
         runner.emit("progress", 100)
-        runner.emit("status", "프로젝터 영상 변환 완료")
-        runner.emit("log", f"저장 완료: {final}")
+        runner.emit("status", tr("프로젝터 영상 변환 완료"))
+        runner.emit("log", tr("저장 완료: {path}", path=final))
         return final
     except (OSError, ValueError) as exc:
-        detail = f"영상 저장 실패: {exc}"
+        detail = tr("영상 저장 실패: {error}", error=exc)
         if work and work.exists():
-            detail += f"\n미완성 파일 보관 위치: {work}"
+            detail += tr("\n미완성 파일 보관 위치: {directory}", directory=work)
         raise backend.AppError(detail) from exc
     except backend.AppError as exc:
         detail = str(exc)
@@ -79,21 +80,22 @@ def _produce(number, title, runner, settings, get_sources) -> Path:
             except OSError:
                 has_files = True
             if has_files:
-                detail += f"\n미완성 파일 보관 위치: {work}"
+                detail += tr("\n미완성 파일 보관 위치: {directory}", directory=work)
             else:
                 try:
                     backend._cleanup_work_dir(work, folder)
                 except (OSError, backend.AppError):
-                    detail += f"\n임시 폴더 정리가 필요합니다: {work}"
+                    detail += tr("\n임시 폴더 정리가 필요합니다: {directory}", directory=work)
         if settings.get("video_encoder", "libx264") != "libx264":
-            detail += "\nGPU 인코더를 사용할 수 없다면 앱 설정에서 libx264를 선택하세요."
+            detail += tr("\nGPU 인코더를 사용할 수 없다면 앱 설정에서 libx264를 선택하세요.")
         raise type(exc)(detail) from exc
     finally:
         runner.progress_duration = None
 
 
-def download_scene_video(url: str, number: str, title: str, runner: backend.ProcessRunner, settings: dict) -> Path:
-    scene_output_name(number, title)
+def download_scene_video(url: str, number: str, title: str, runner: backend.ProcessRunner, settings: dict, *,
+                         category: str = "bgm") -> Path:
+    scene_output_name(number, title, category)
     runner.check_cancelled()
     settings = _options(settings)
     backend._validate_url(url)
@@ -107,7 +109,7 @@ def download_scene_video(url: str, number: str, title: str, runner: backend.Proc
                  and fmt.ext.lower() not in {"mhtml", "jpg", "jpeg", "png", "webp"}
                  and fmt.raw.get("protocol") != "mhtml"]
     if not available:
-        raise backend.AppError("다운로드 가능한 영상 형식이 없습니다.")
+        raise backend.AppError(tr("다운로드 가능한 영상 형식이 없습니다."))
     video = max(available, key=lambda fmt: (_positive_number(fmt.raw.get("height")),
                                           _positive_number(fmt.raw.get("fps")),
                                           _positive_number(fmt.raw.get("tbr"))))
@@ -119,16 +121,17 @@ def download_scene_video(url: str, number: str, title: str, runner: backend.Proc
                         and not fmt.raw.get("has_drm")]
     audio_info = backend.MediaInfo(info.url, info.title, info.duration, audio_candidates, info.video_formats)
     audio = _select_audio(audio_info, runner) if audio_candidates else None
-    runner.emit("log", f"자동 선택: 영상 ID {video.format_id} · {video.resolution}")
+    runner.emit("log", tr("자동 선택: 영상 ID {format_id} · {resolution}", format_id=video.format_id, resolution=video.resolution))
     runner.progress_duration = info.duration
     def sources(work):
         return (backend._download_format(info, video, work, runner),
                 backend._download_format(info, audio, work, runner) if audio else None)
-    return _produce(number, title, runner, settings, sources)
+    return _produce(number, title, runner, settings, sources, category)
 
 
-def convert_scene_video(source: Path, number: str, title: str, runner: backend.ProcessRunner, settings: dict) -> Path:
-    scene_output_name(number, title)
+def convert_scene_video(source: Path, number: str, title: str, runner: backend.ProcessRunner, settings: dict, *,
+                        category: str = "bgm") -> Path:
+    scene_output_name(number, title, category)
     runner.check_cancelled()
     if is_midi_source(source):
         raise backend.AppError(tr("MIDI 파일은 MP3로 변환해 주세요."))
@@ -136,7 +139,7 @@ def convert_scene_video(source: Path, number: str, title: str, runner: backend.P
     try:
         source = Path(source).expanduser().resolve(strict=True)
         if not source.is_file() or not source.stat().st_size:
-            raise backend.AppError("변환할 영상 파일을 선택하세요.")
+            raise backend.AppError(tr("변환할 영상 파일을 선택하세요."))
     except (OSError, RuntimeError) as exc:
-        raise backend.AppError(f"변환할 영상 파일을 읽을 수 없습니다.\n{source}\n{exc}") from exc
-    return _produce(number, title, runner, settings, lambda _work: (source, None))
+        raise backend.AppError(tr("변환할 영상 파일을 읽을 수 없습니다.\n{path}\n{error}", path=source, error=exc)) from exc
+    return _produce(number, title, runner, settings, lambda _work: (source, None), category)

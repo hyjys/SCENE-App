@@ -93,6 +93,38 @@ class TranslationTests(unittest.TestCase):
                     with self.subTest(filename=filename, line=node.lineno):
                         self.assertIn(node.value, i18n._english)
 
+    def test_every_interface_text_is_translated(self):
+        import scene_app, scene_editor, scene_script, scene_settings, scene_stage
+        import ui_translations  # noqa: F401 - registers the interface catalogue
+        for path in sorted(ROOT.glob("*.py")):
+            if path.name in {"i18n.py", "ui_translations.py"}:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Call) or getattr(node.func, "id", getattr(node.func, "attr", "")) != "tr":
+                    continue
+                for text in ast.walk(node.args[0]):
+                    if isinstance(text, ast.Constant) and isinstance(text.value, str) and re.search(r"[가-힣]", text.value):
+                        with self.subTest(file=path.name, line=text.lineno):
+                            self.assertIn(text.value, i18n._english)
+        named = (*scene_app.MODES, scene_editor.CUT, scene_editor.LEVEL, scene_stage.LOCAL, scene_stage.WEB,
+                 *scene_script.ACTIONS.values(), *scene_settings.LABELS.values())
+        for text in named:
+            with self.subTest(text=text):
+                self.assertIn(text, i18n._english)
+
+    def test_no_message_is_written_without_translation(self):
+        """Korean text passed straight to a widget or an exception stays Korean on English Windows."""
+        for path in sorted(ROOT.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Call) or getattr(node.func, "id", "") in {"tr", "frozenset"}:
+                    continue
+                for value in (*node.args, *(keyword.value for keyword in node.keywords)):
+                    parts = value.values if isinstance(value, ast.JoinedStr) else [value]
+                    for part in parts:
+                        if isinstance(part, ast.Constant) and isinstance(part.value, str) and path.name != "ui_theme.py":
+                            with self.subTest(file=path.name, line=value.lineno):
+                                self.assertNotRegex(part.value, r"[가-힣]")
+
     def test_registered_translations_preserve_placeholder_names(self):
         formatter = string.Formatter()
         for korean, english in i18n._english.items():

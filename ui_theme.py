@@ -5,18 +5,24 @@ from __future__ import annotations
 import ctypes
 from pathlib import Path
 import sys
+import tkinter as tk
 from tkinter import font as tkfont
 
 import customtkinter as ctk
 from ui_translations import tr
 
 
-VERSION = "0.8"
+VERSION = "1.0"
 FONT_FAMILY = "NanumGothic"
 BACKGROUND = "#f3f6fa"
 TEXT = "#17253d"
 MUTED = "#66758c"
 ACCENT = "#2563eb"
+# BGM is blue and SFX is orange everywhere: badges, row tints and waveforms.
+CATEGORY_LABELS = {"bgm": "BGM", "sfx": "SFX", None: "＋"}
+CATEGORY_COLORS = {"bgm": "#2563eb", "sfx": "#c2410c", None: "#d4deed"}
+CATEGORY_WAVES = {"bgm": "#3b82f6", "sfx": "#f97316", None: "#7d8da6"}
+CATEGORY_TINTS = {"bgm": "#eef4ff", "sfx": "#fff3e8", None: "white"}
 _loaded_fonts: list[Path] = []
 
 
@@ -43,6 +49,16 @@ def prepare_ui() -> None:
     enable_dpi_awareness()
     ctk.set_appearance_mode("light")
     ctk.set_default_color_theme("blue")
+    # The stock grey segments have too little contrast to read from a distance.
+    theme = ctk.ThemeManager.theme
+    theme["CTkSegmentedButton"].update(fg_color="#dbe4f1", unselected_color="#dbe4f1", unselected_hover_color="#cbd8ea",
+                                       selected_color="#a9c6fb", selected_hover_color="#9abcfa",
+                                       text_color=TEXT, text_color_disabled="#7d8da6")
+    theme["CTkProgressBar"].update(fg_color="#d5dfee", progress_color=ACCENT)
+    theme["CTkSlider"].update(fg_color="#c5d1e3", progress_color="#7fa6f5", button_color=ACCENT,
+                              button_hover_color="#1d4ed8")
+    theme["CTkScrollableFrame"].update(label_fg_color="#dbe4f1")
+    theme["CTkScrollbar"].update(button_color="#b4c1d4", button_hover_color="#8fa0b8")
     if _loaded_fonts:
         return
     for name in ("NanumGothic-Regular.ttf", "NanumGothic-Bold.ttf"):
@@ -108,7 +124,7 @@ def button(master, *, accent: bool = False, compact: bool = False, **kwargs) -> 
         fg_color=ACCENT if accent else "#e3eaf5",
         hover_color="#1d4ed8" if accent else "#d4deed",
         text_color="white" if accent else TEXT,
-        text_color_disabled="#7d8da6", **kwargs,
+        text_color_disabled="#c3d4f8" if accent else "#7d8da6", **kwargs,
     )
     widget._canvas.configure(takefocus=True)
     def activate(_event):
@@ -117,6 +133,41 @@ def button(master, *, accent: bool = False, compact: bool = False, **kwargs) -> 
     widget.bind("<Return>", activate)
     widget.bind("<space>", activate)
     return widget
+
+
+def short_path(path: Path | str, limit: int = 46) -> str:
+    """Keep the end of a long folder path, which names the show."""
+    path = Path(path)
+    if len(str(path)) <= limit or len(path.parts) < 3:
+        return str(path)
+    return str(Path("…", *path.parts[-2:]))
+
+
+class CategoryBadge(ctk.CTkButton):
+    """A clickable BGM/SFX tag; ＋ invites the operator to tag an unknown cue."""
+
+    def __init__(self, master, category=None, **kwargs) -> None:
+        super().__init__(master, width=42, height=20, corner_radius=10, font=font(11, "bold"), **kwargs)
+        self.set_category(category)
+
+    def set_category(self, category: str | None) -> None:
+        self.category = category
+        color = CATEGORY_COLORS[category]
+        self.configure(text=CATEGORY_LABELS[category], fg_color=color, hover_color=color,
+                       text_color="white" if category else TEXT)
+
+
+def ask_category(widget, x: int, y: int, choose) -> None:
+    """Pop up the tag menu; ``choose(None)`` means automatic tagging."""
+    menu = tk.Menu(widget, tearoff=False)
+    menu.add_command(label=tr("BGM 딱지"), foreground=CATEGORY_COLORS["bgm"], command=lambda: choose("bgm"))
+    menu.add_command(label=tr("SFX 딱지"), foreground=CATEGORY_COLORS["sfx"], command=lambda: choose("sfx"))
+    menu.add_separator()
+    menu.add_command(label=tr("자동 (파일명·폴더 기준)"), command=lambda: choose(None))
+    try:
+        menu.tk_popup(x, y)
+    finally:
+        menu.grab_release()
 
 
 class CheckBox(ctk.CTkCheckBox):

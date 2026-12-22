@@ -12,8 +12,12 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from i18n import set_language
 import backend
 import scene_video as video
+
+# Messages are asserted in Korean, whatever language Windows displays.
+set_language("ko")
 
 
 ROOT = Path(__file__).resolve().parents[1]

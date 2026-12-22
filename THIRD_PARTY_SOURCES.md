@@ -1,22 +1,22 @@
-# Third-party source and redistribution information — v0.8
+# Third-party source and redistribution information — v1.0
 
 The application code is GPL-3.0-or-later, copyright (C) 2026 hyjys.
 Project source, build scripts, font assets and tests:
-https://github.com/hyjys/SCENE-App/tree/v0.8
+https://github.com/hyjys/SCENE-App/tree/v1.0
 Release archives (binaries, project source and dependency source):
-https://github.com/hyjys/SCENE-App/releases/tag/v0.8
+https://github.com/hyjys/SCENE-App/releases/tag/v1.0
 
 External components retain their own copyright and license. Each portable ZIP
 includes LICENSE, licenses/, and the original Nanum Gothic OFL notice. The
 manifest records the exact component versions and distributed file hashes.
-`SCENE-App-v0.8-source.zip` includes the application sources, build scripts, tests,
+`SCENE-App-v1.0-source.zip` includes the application sources, build scripts, tests,
 font assets, dependency manifests, and matching FFmpeg source/build-recipe archives.
 The separately supplied Python source ZIP below contains the pinned PyPI sources.
 No third-party license is replaced by the application's GPL notice.
 
 ## Python packages
 
-`third-party-python-sources-v0.8.zip` on the same release contains the original
+`third-party-python-sources-v1.0.zip` on the same release contains the original
 source distributions for the versions below, with an upstream URL and verified
 SHA-256 for each file. `tools/package_dependency_sources.py` recreates this ZIP.
 Use each PyPI release page's "Download files" / source distribution for an
@@ -183,7 +183,7 @@ and retains the bank, program and preset names. The conversion settings and
 checksums are in `vendor/fluidsynth.json`.
 
 `build.ps1 -IncludeDependencySources` also creates
-`third-party-midi-sources-v0.8.zip`. Publish it with the binary ZIP and installer.
+`third-party-midi-sources-v1.0.zip`. Publish it with the binary ZIP and installer.
 It includes the unmodified upstream SoundFont and FluidSynth sources,
 dependency sources, vcpkg recipes and licenses. `vendor/midi-sources.json`
 records the archive URLs, lengths and SHA-256 values.

@@ -21,6 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from i18n import tr
+
 
 REPOSITORY = "hyjys/SCENE-App"
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
@@ -56,7 +58,7 @@ def version_tuple(value: str) -> tuple[int, int, int, int]:
     """Stable numeric versions only. 0.10 > 0.9 and 0.4 == 0.4.0."""
     match = _VERSION.fullmatch(value) if isinstance(value, str) else None
     if not match:
-        raise UpdateError(f"지원하지 않는 버전 형식입니다: {str(value)[:80]}")
+        raise UpdateError(tr("지원하지 않는 버전 형식입니다: {version}", version=str(value)[:80]))
     parts = tuple(int(part) for part in match[1].split("."))
     return parts + (0,) * (4 - len(parts))
 
@@ -78,7 +80,7 @@ class _GitHubRedirects(urllib.request.HTTPRedirectHandler):
         hosts = {"api.github.com", "github.com", "release-assets.githubusercontent.com",
                  "objects.githubusercontent.com"}
         if not _is_https_host(newurl, hosts):
-            raise UpdateError("업데이트 다운로드가 GitHub 이외의 주소로 이동했습니다.")
+            raise UpdateError(tr("업데이트 다운로드가 GitHub 이외의 주소로 이동했습니다."))
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -94,20 +96,20 @@ def _open(url: str):
 def _validate_release(update: ReleaseUpdate) -> None:
     version_tuple(update.version)
     if update.tag not in {update.version, "v" + update.version}:
-        raise UpdateError("릴리스 태그와 버전이 일치하지 않습니다.")
+        raise UpdateError(tr("릴리스 태그와 버전이 일치하지 않습니다."))
     allowed_names = {f"sceneapp-{update.version}-windows-x64.exe",
                      f"sceneapp-{update.version}-windows-x64-setup.exe"}
     if update.name not in allowed_names:
-        raise UpdateError("공식 SCENE App 설치 파일 이름이 아닙니다.")
+        raise UpdateError(tr("공식 SCENE App 설치 파일 이름이 아닙니다."))
     expected = f"https://github.com/{REPOSITORY}/releases/download/{update.tag}/{update.name}"
     if update.url != expected:
-        raise UpdateError("설치 파일이 공식 GitHub 저장소의 릴리스 주소가 아닙니다.")
+        raise UpdateError(tr("설치 파일이 공식 GitHub 저장소의 릴리스 주소가 아닙니다."))
     if (type(update.size) is not int or not 2 <= update.size <= MAX_INSTALLER_BYTES):
-        raise UpdateError("설치 파일의 크기 정보가 올바르지 않습니다.")
+        raise UpdateError(tr("설치 파일의 크기 정보가 올바르지 않습니다."))
     if update.sha256 is not None and not re.fullmatch(r"[a-fA-F0-9]{64}", update.sha256):
-        raise UpdateError("설치 파일의 SHA-256 정보가 올바르지 않습니다.")
+        raise UpdateError(tr("설치 파일의 SHA-256 정보가 올바르지 않습니다."))
     if update.release_url != f"{RELEASES_URL}/tag/{update.tag}":
-        raise UpdateError("릴리스 설명 주소가 공식 저장소의 주소가 아닙니다.")
+        raise UpdateError(tr("릴리스 설명 주소가 공식 저장소의 주소가 아닙니다."))
 
 
 def check_for_update(current_version: str) -> ReleaseUpdate | None:
@@ -121,10 +123,10 @@ def check_for_update(current_version: str) -> ReleaseUpdate | None:
         with _open(LATEST_API) as response:
             raw = response.read(MAX_METADATA_BYTES + 1)
         if len(raw) > MAX_METADATA_BYTES:
-            raise UpdateError("GitHub 릴리스 정보가 너무 큽니다.")
+            raise UpdateError(tr("GitHub 릴리스 정보가 너무 큽니다."))
         payload = json.loads(raw)
         if not isinstance(payload, dict):
-            raise UpdateError("GitHub 릴리스 정보를 읽을 수 없습니다.")
+            raise UpdateError(tr("GitHub 릴리스 정보를 읽을 수 없습니다."))
         if payload.get("draft") or payload.get("prerelease"):
             return None
         tag = payload.get("tag_name", "")
@@ -139,15 +141,15 @@ def check_for_update(current_version: str) -> ReleaseUpdate | None:
                      f"sceneapp-{version}-windows-x64-setup.exe"]
         assets = payload.get("assets", [])
         if not isinstance(assets, list):
-            raise UpdateError("GitHub 설치 파일 목록을 읽을 수 없습니다.")
+            raise UpdateError(tr("GitHub 설치 파일 목록을 읽을 수 없습니다."))
         asset = next((entry for name in preferred for entry in assets
                       if isinstance(entry, dict) and entry.get("name") == name
                       and entry.get("state", "uploaded") == "uploaded"), None)
         if asset is None:
-            raise UpdateError(f"v{version} 릴리스에 Windows 설치 파일이 아직 없습니다. 나중에 다시 확인해 주세요.")
+            raise UpdateError(tr("v{version} 릴리스에 Windows 설치 파일이 아직 없습니다. 나중에 다시 확인해 주세요.", version=version))
         digest = asset.get("digest")
         if digest is not None and (not isinstance(digest, str) or not digest.startswith("sha256:")):
-            raise UpdateError("지원하지 않는 설치 파일 해시 형식입니다.")
+            raise UpdateError(tr("지원하지 않는 설치 파일 해시 형식입니다."))
         update = ReleaseUpdate(
             version, tag, asset.get("name", ""), asset.get("browser_download_url", ""),
             asset.get("size", 0), digest.removeprefix("sha256:") if digest else None,
@@ -160,10 +162,10 @@ def check_for_update(current_version: str) -> ReleaseUpdate | None:
         if exc.code == 404:
             return None
         if exc.code in {403, 429}:
-            raise UpdateError("GitHub 요청 한도를 초과했습니다. 잠시 후 다시 확인해 주세요.") from exc
-        raise UpdateError(f"GitHub 업데이트 확인 실패 (HTTP {exc.code}).") from exc
+            raise UpdateError(tr("GitHub 요청 한도를 초과했습니다. 잠시 후 다시 확인해 주세요.")) from exc
+        raise UpdateError(tr("GitHub 업데이트 확인 실패 (HTTP {code}).", code=exc.code)) from exc
     except (OSError, ValueError, TypeError, urllib.error.URLError) as exc:
-        raise UpdateError(f"업데이트 확인에 실패했습니다. 인터넷 연결을 확인해 주세요.\n{exc}") from exc
+        raise UpdateError(tr("업데이트 확인에 실패했습니다. 인터넷 연결을 확인해 주세요.\n{error}", error=exc)) from exc
 
 
 def update_cache_dir() -> Path:
@@ -181,7 +183,7 @@ def download_update(update: ReleaseUpdate, *, cache_dir: Path | None = None,
     """
     _validate_release(update)
     if cancel is not None and cancel.is_set():
-        raise UpdateCancelled("업데이트 다운로드를 취소했습니다.")
+        raise UpdateCancelled(tr("업데이트 다운로드를 취소했습니다."))
     directory = Path(cache_dir) if cache_dir is not None else update_cache_dir()
     partial: Path | None = None
     try:
@@ -194,18 +196,18 @@ def download_update(update: ReleaseUpdate, *, cache_dir: Path | None = None,
         with os.fdopen(descriptor, "wb") as target, _open(update.url) as response:
             header = response.headers.get("Content-Length")
             if header is not None and int(header) != update.size:
-                raise UpdateError("설치 파일 크기가 GitHub 릴리스 정보와 다릅니다.")
+                raise UpdateError(tr("설치 파일 크기가 GitHub 릴리스 정보와 다릅니다."))
             if progress:
                 progress(0, update.size)
             while True:
                 if cancel is not None and cancel.is_set():
-                    raise UpdateCancelled("업데이트 다운로드를 취소했습니다.")
+                    raise UpdateCancelled(tr("업데이트 다운로드를 취소했습니다."))
                 chunk = response.read(256 * 1024)
                 if not chunk:
                     break
                 size += len(chunk)
                 if size > update.size:
-                    raise UpdateError("설치 파일이 GitHub에 표시된 크기를 초과했습니다.")
+                    raise UpdateError(tr("설치 파일이 GitHub에 표시된 크기를 초과했습니다."))
                 if len(first_bytes) < 2:
                     first_bytes = (first_bytes + chunk)[:2]
                 target.write(chunk)
@@ -215,18 +217,18 @@ def download_update(update: ReleaseUpdate, *, cache_dir: Path | None = None,
             target.flush()
             os.fsync(target.fileno())
         if cancel is not None and cancel.is_set():
-            raise UpdateCancelled("업데이트 다운로드를 취소했습니다.")
+            raise UpdateCancelled(tr("업데이트 다운로드를 취소했습니다."))
         if size != update.size:
-            raise UpdateError("설치 파일 다운로드가 완전하지 않습니다. 다시 시도해 주세요.")
+            raise UpdateError(tr("설치 파일 다운로드가 완전하지 않습니다. 다시 시도해 주세요."))
         if first_bytes != b"MZ":
-            raise UpdateError("다운로드한 파일이 Windows 실행 파일이 아닙니다.")
+            raise UpdateError(tr("다운로드한 파일이 Windows 실행 파일이 아닙니다."))
         if update.sha256 and digest.hexdigest().lower() != update.sha256.lower():
-            raise UpdateError("설치 파일 SHA-256 검증에 실패했습니다. 다시 다운로드해 주세요.")
+            raise UpdateError(tr("설치 파일 SHA-256 검증에 실패했습니다. 다시 다운로드해 주세요."))
         destination = directory / update.name
         os.replace(partial, destination)
         return destination
     except (OSError, ValueError, urllib.error.URLError) as exc:
-        raise UpdateError(f"설치 파일 다운로드에 실패했습니다.\n{exc}") from exc
+        raise UpdateError(tr("설치 파일 다운로드에 실패했습니다.\n{error}", error=exc)) from exc
     finally:
         if partial is not None:
             partial.unlink(missing_ok=True)
@@ -241,14 +243,14 @@ def launch_installer(path: Path) -> subprocess.Popen:
     """
     path = Path(path).resolve()
     if sys.platform != "win32":
-        raise UpdateError("자동 설치는 Windows에서만 지원합니다.")
+        raise UpdateError(tr("자동 설치는 Windows에서만 지원합니다."))
     if not _INSTALLER.fullmatch(path.name) or not path.is_file():
-        raise UpdateError("다운로드한 SCENE App 설치 파일을 찾을 수 없습니다.")
+        raise UpdateError(tr("다운로드한 SCENE App 설치 파일을 찾을 수 없습니다."))
     try:
         with path.open("rb") as source:
             if source.read(2) != b"MZ":
-                raise UpdateError("Windows 설치 파일이 아닙니다.")
+                raise UpdateError(tr("Windows 설치 파일이 아닙니다."))
         return subprocess.Popen([str(path), "/SP-", "/NORESTART", "/CLOSEAPPLICATIONS"],
                                 cwd=str(path.parent), close_fds=True)
     except OSError as exc:
-        raise UpdateError(f"설치 프로그램을 실행하지 못했습니다.\n{exc}") from exc
+        raise UpdateError(tr("설치 프로그램을 실행하지 못했습니다.\n{error}", error=exc)) from exc

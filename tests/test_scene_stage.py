@@ -2,16 +2,21 @@
 
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
+from i18n import set_language
 import customtkinter as ctk
 
 from scene_audio import TrackSettings
 from scene_settings import DEFAULTS
 import scene_stage as stage
 from ui_theme import prepare_ui
+
+# Messages are asserted in Korean, whatever language Windows displays.
+set_language("ko")
 
 
 class StageWorkspaceTests(unittest.TestCase):
@@ -312,7 +317,74 @@ class AppModeIntegrationTests(unittest.TestCase):
         self.assertGreater(viewer.body.winfo_height(), viewer.cue_list._parent_frame.winfo_height())
         self.assertLessEqual(viewer.cue_list._parent_frame.winfo_height(), 140 * viewer._get_widget_scaling())
 
-    def test_running_preparation_or_update_blocks_mode_change(self):
+    def test_saving_settings_keeps_an_open_web_page(self):
+        self.app._select_app_mode("무대 모드")
+        workspace = self.app.stage
+        workspace._show(workspace.right, workspace.script, workspace.web_script, "웹 / Google")
+        workspace.web_script.url.set("https://example.com/typed")
+        workspace.web_script.browser = browser = Mock()
+        workspace.update_settings({**self.app.settings, "default_volume": 35})
+        browser.destroy.assert_not_called()
+        self.assertEqual(workspace.web_script.url.get(), "https://example.com/typed")
+        self.assertEqual(workspace.audio.defaults.default_volume, 35)
+        workspace.web_script.browser = None
+
+    def test_unfinished_web_address_is_explained(self):
+        for value in ("http://[bad", "https://", "ftp://example.com", "https://user:secret@example.com"):
+            with self.subTest(value=value), self.assertRaisesRegex(stage.AppError, "http"):
+                stage.web_url(value)
+
+    def test_edit_mode_follows_the_stage_folder_and_stage_sees_new_tags(self):
+        cue = self.folder / "bgm1_오프닝.wav"
+        cue.touch()
+        self.app._select_app_mode("무대 모드")
+        self.app.stage.audio.load_folder(self.folder)
+        self.app._select_app_mode("편집 모드")
+        editor = self.app.editor
+        self.assertFalse(self.app.stage.grid_info())
+        self.assertTrue(editor.grid_info())
+        self.assertEqual(editor.tracks, [cue.resolve()])
+        editor.tag(editor.tracks, "sfx")
+        self.app._select_app_mode("무대 모드")
+        self.assertFalse(editor.grid_info())
+        self.assertEqual(self.app.stage.audio.category(cue.resolve()), "sfx")
+        self.app._select_app_mode("준비 모드")
+        self.assertTrue(self.app.preparation_frame.grid_info())
+
+    def test_replacing_files_blocks_mode_change_and_closing_waits(self):
+        self.app._select_app_mode("편집 모드")
+        editor = self.app.editor
+        release = threading.Event()
+        editor.start(lambda _runner: release.wait(5), lambda _result: None, "시험", critical=True)
+        self.app._select_app_mode("무대 모드")
+        self.assertEqual(self.app.app_mode, "편집 모드")
+        with patch.object(self.app, "destroy") as destroy:
+            self.app._on_close()
+            self.app._poll_events()
+            destroy.assert_not_called()
+            release.set()
+            deadline = time.monotonic() + 5
+            while not destroy.called and time.monotonic() < deadline:
+                self.app.update()
+            destroy.assert_called()
+        self.app._closing = False
+
+    def test_unsaved_cut_is_confirmed_before_closing(self):
+        self.app._select_app_mode("편집 모드")
+        self.app._show_dialogs = True
+        with patch.object(type(self.app.editor), "has_unsaved", True), \
+                patch.object(self.module.messagebox, "askyesno", return_value=False) as ask, \
+                patch.object(self.app, "destroy") as destroy:
+            self.app._on_close()
+            ask.assert_called_once()
+            destroy.assert_not_called()
+            ask.return_value = True
+            self.app._on_close()
+            destroy.assert_called_once()
+        self.app._show_dialogs = False
+
+    def test_running_preparation_or_update_download_blocks_mode_change(self):
+        self.app._update_release = Mock()
         for flag in ("_busy", "_update_busy"):
             with self.subTest(flag=flag):
                 setattr(self.app, flag, True)
@@ -321,6 +393,12 @@ class AppModeIntegrationTests(unittest.TestCase):
                 self.assertIsNone(self.app.stage)
                 self.assertEqual(self.app.mode_selector.get(), "준비 모드")
                 setattr(self.app, flag, False)
+
+    def test_version_check_does_not_keep_the_show_waiting(self):
+        self.app._update_busy = True
+        self.app._select_app_mode("무대 모드")
+        self.assertEqual(self.app.app_mode, "무대 모드")
+        self.app._update_busy = False
 
     def test_stage_keyboard_submit_cannot_start_download_or_update(self):
         self.app._select_app_mode("무대 모드")

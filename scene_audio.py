@@ -7,12 +7,10 @@ required on Windows; a failed codec reports a useful error instead of skipping a
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from decimal import Decimal
 import ctypes
 import hashlib
-import json
-import math
 from pathlib import Path
 import queue
 import re
@@ -29,84 +27,18 @@ import uuid
 import customtkinter as ctk
 
 from backend import AppError, app_dir
-from ui_theme import ACCENT, BACKGROUND, button, font, label
+import scene_cache
+from i18n import tr
+from scene_library import (AUDIO_EXTENSIONS, BGM, SFX, VIDEO_EXTENSIONS, TrackSettings, bounded_number, category_of,
+                           cue_number, cue_sort_key, list_media, read_directory_settings, set_category,
+                           write_track_entry)
+from scene_settings import LABELS
+from ui_theme import (ACCENT, BACKGROUND, CATEGORY_TINTS, CategoryBadge, ask_category, button, font, label,
+                      short_path)
 
 
-AUDIO_EXTENSIONS = frozenset({".mp3", ".wav", ".m4a", ".aac", ".wma", ".flac", ".ogg", ".opus", ".aif", ".aiff"})
-VIDEO_EXTENSIONS = frozenset({".mp4", ".m4v", ".avi", ".mov", ".mkv", ".wmv", ".webm"})
-MEDIA_EXTENSIONS = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
-CUE_SETTINGS_FILE = ".scene-audio.json"
-
-
-def cue_number(path: Path | str) -> Decimal | None:
-    match = re.match(r"^bgm\s*([0-9]+(?:\.[0-9]+)?)(?:_|\s|$)", Path(path).stem, re.IGNORECASE)
-    return Decimal(match.group(1)) if match else None
-
-
-def cue_sort_key(path: Path | str) -> tuple:
-    path = Path(path)
-    number = cue_number(path)
-    # Type-tag every natural component so arbitrary filenames remain comparable.
-    natural = tuple((0, int(part)) if part.isdigit() else (1, part.casefold())
-                    for part in re.split(r"([0-9]+)", path.name))
-    return (number is None, number if number is not None else Decimal(0), natural)
-
-
-def list_media(folder: Path) -> list[Path]:
-    """List each directory's cues before its alphabetically ordered subfolders.
-
-    Linked directories are not followed: a junction back to a show's parent must
-    not duplicate its cues or recurse forever.
-    """
-    def visit(directory: Path) -> list[Path]:
-        try:
-            entries = list(directory.iterdir())
-            tracks = sorted((p for p in entries if p.suffix.lower() in MEDIA_EXTENSIONS and p.is_file()),
-                            key=lambda p: (cue_sort_key(p), p.name))
-            children = sorted((p for p in entries if p.is_dir() and not p.is_symlink()
-                               and not getattr(p, "is_junction", lambda: False)()),
-                              key=lambda p: (p.name.casefold(), p.name))
-        except OSError as exc:
-            raise AppError(f"음원 폴더를 읽을 수 없습니다.\n{directory}\n{exc}") from exc
-        for child in children:
-            tracks.extend(visit(child))
-        return tracks
-
-    return visit(Path(folder))
-
-
-def _number(value: object, name: str, minimum: float, maximum: float) -> float:
-    if isinstance(value, bool):
-        raise AppError(f"{name}: 숫자를 입력하세요.")
-    try:
-        result = float(value)
-    except (TypeError, ValueError) as exc:
-        raise AppError(f"{name}: 숫자를 입력하세요.") from exc
-    if not math.isfinite(result) or not minimum <= result <= maximum:
-        raise AppError(f"{name}: {minimum:g}~{maximum:g} 범위로 입력하세요.")
-    return result
-
-
-@dataclass(frozen=True)
-class TrackSettings:
-    default_volume: float = 100
-    amplification: float = 100
-    fade_in_seconds: float = 3
-    fade_in_from: float = 0
-    fade_in_to: float = 100
-    fade_out_seconds: float = 3
-    fade_out_from: float = 100
-    fade_out_to: float = 0
-
-    @classmethod
-    def from_dict(cls, data: dict | None = None, defaults: TrackSettings | None = None) -> TrackSettings:
-        values = asdict(defaults or cls())
-        if isinstance(data, dict):
-            for key in values:
-                if key in data:
-                    maximum = 600 if key.endswith("seconds") else (1000 if key == "amplification" else 100)
-                    values[key] = _number(data[key], key, 0, maximum)
-        return cls(**values)
+__all__ = ["AudioPreparation", "AudioTransport", "MciPlayer", "StageAudioFrame", "TrackSettings",
+           "cue_number", "cue_sort_key", "format_time", "list_media"]
 
 
 class MciPlayer:
@@ -115,13 +47,15 @@ class MciPlayer:
     def __init__(self) -> None:
         self.alias = "scene_" + uuid.uuid4().hex
         self.path: Path | None = None
+        # The file MCI really holds open: a source, or its prepared PCM copy.
+        self.opened_path: Path | None = None
         self.duration = 0.0
         self._winmm = None
         self.prepared_paths: dict[Path, Path] = {}
 
     def _send(self, command: str) -> str:
         if sys.platform != "win32":
-            raise AppError("무대 음원 재생은 Windows에서 지원됩니다.")
+            raise AppError(tr("무대 음원 재생은 Windows에서 지원됩니다."))
         if self._winmm is None:
             self._winmm = ctypes.WinDLL("winmm")
             self._winmm.mciSendStringW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
@@ -133,17 +67,17 @@ class MciPlayer:
         if code:
             error = ctypes.create_unicode_buffer(1024)
             self._winmm.mciGetErrorStringW(code, error, len(error))
-            raise AppError(f"음원 재생 오류: {error.value or code}\nMP3/WAV로 변환 후 다시 시도하세요.")
+            raise AppError(tr("음원 재생 오류: {error}\nMP3/WAV로 변환 후 다시 시도하세요.", error=error.value or code))
         return buffer.value
 
     def open(self, path: Path) -> None:
         path = Path(path).resolve()
         if not path.is_file():
-            raise AppError(f"음원 파일을 찾을 수 없습니다.\n{path}")
+            raise AppError(tr("음원 파일을 찾을 수 없습니다.\n{path}", path=path))
         self.close()
         playback_path = self.prepared_paths.get(path, path)
         self._send(f'open "{playback_path}" type mpegvideo alias {self.alias}')
-        self.path = path
+        self.path, self.opened_path = path, playback_path
         try:
             self._send(f"set {self.alias} time format milliseconds")
             self.duration = int(self._send(f"status {self.alias} length")) / 1000
@@ -151,9 +85,13 @@ class MciPlayer:
             self.close()
             raise
 
-    def play(self) -> None:
+    def outdated(self) -> bool:
+        """Whether a newer prepared copy exists: the file or its amplification changed."""
+        return self.path is not None and self.prepared_paths.get(self.path, self.path) != self.opened_path
+
+    def play(self, until: float | None = None) -> None:
         if self.path:
-            self._send(f"play {self.alias}")
+            self._send(f"play {self.alias}" + ("" if until is None else f" to {int(until * 1000)}"))
 
     def pause(self) -> None:
         if self.path:
@@ -189,7 +127,7 @@ class MciPlayer:
                 # Device removal must not prevent application shutdown.
                 pass
             finally:
-                self.path = None
+                self.path = self.opened_path = None
                 self.duration = 0
 
 
@@ -211,7 +149,7 @@ class AudioPreparation:
         self._queued: set[tuple[Path, float]] = set()
         self._running: tuple[Path, float] | None = None
         self._process: subprocess.Popen | None = None
-        self._directory = Path(tempfile.mkdtemp(prefix="sceneapp-audio-"))
+        self._directory = scene_cache.new_directory()
         self._worker = threading.Thread(target=self._run, name="scene-audio-cache", daemon=True)
         self._worker.start()
 
@@ -247,14 +185,34 @@ class AudioPreparation:
             self._counter += 1
             self._jobs.put((0 if urgent else 10, self._counter, key))
 
+    def discard_pending(self) -> None:
+        """Forget queued work and release the source being decoded.
+
+        Used when another folder replaces this show, or when the editor needs to
+        rewrite the files. A later request simply prepares them again.
+        """
+        with self._lock:
+            self._queued.clear()
+            self._terminate()
+
+    def _terminate(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            try:
+                self._process.terminate()
+            except OSError:
+                pass
+
     def _run(self) -> None:
         try:
+            scene_cache.clear_abandoned(self._directory.parent)
             while not self._closed.is_set():
                 try:
                     _priority, _counter, key = self._jobs.get(timeout=.2)
                 except queue.Empty:
                     continue
                 with self._lock:
+                    if key not in self._queued:
+                        continue  # Discarded, or already handled by an urgent request.
                     self._queued.discard(key)
                     self._running = key
                 path, amplification = key
@@ -272,7 +230,7 @@ class AudioPreparation:
                     output = self._directory / (hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".wav")
                     executable = app_dir() / "ffmpeg.exe"
                     if not executable.is_file():
-                        raise AppError(f"음원 준비에 필요한 ffmpeg.exe를 찾을 수 없습니다.\n{executable}")
+                        raise AppError(tr("음원 준비에 필요한 ffmpeg.exe를 찾을 수 없습니다.\n{path}", path=executable))
                     command = [str(executable), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(path),
                                "-map", "0:a:0", "-vn"]
                     if amplification != 100:
@@ -291,11 +249,18 @@ class AudioPreparation:
                         diagnostics.seek(0)
                         detail = diagnostics.read(4096).decode("utf-8", errors="replace").strip()
                     if code or not output.is_file() or output.stat().st_size <= 44:
-                        raise AppError(f"음원을 준비하지 못했습니다: {path.name}\n{detail or '오디오 트랙을 확인하세요.'}")
+                        raise AppError(tr("음원을 준비하지 못했습니다: {name}\n{detail}", name=path.name,
+                                          detail=detail or tr("오디오 트랙을 확인하세요.")))
                     result = output
                     with self._lock:
+                        superseded = self._paths.get(key)
                         self._paths[key] = output
                         self._signatures[key] = signature
+                    if superseded is not None and superseded != output:
+                        try:
+                            superseded.unlink(missing_ok=True)
+                        except OSError:
+                            pass  # Still open in the player; removed with the session.
                 except (OSError, AppError) as exc:
                     error = str(exc)
                     if output:
@@ -310,26 +275,12 @@ class AudioPreparation:
                 if not self._closed.is_set():
                     self.events.put((path, amplification, result, error))
         finally:
-            # Only exact files made by this instance are removed. No recursive
-            # deletion, folder glob from user input, or source paths are involved.
-            for output in self._directory.iterdir():
-                try:
-                    output.unlink()
-                except OSError:
-                    pass
-            try:
-                self._directory.rmdir()
-            except OSError:
-                pass
+            scene_cache.clear(self._directory)
 
     def close(self) -> None:
         self._closed.set()
         with self._lock:
-            if self._process is not None and self._process.poll() is None:
-                try:
-                    self._process.terminate()
-                except OSError:
-                    pass
+            self._terminate()
 
 
 class AudioTransport:
@@ -364,21 +315,22 @@ class AudioTransport:
         self.on_change()
 
     def set_volume(self, value: float) -> None:
-        value = _number(value, "볼륨", 0, 100)
+        value = bounded_number(value, tr("볼륨"), 0, 100)
         self.cancel_fade()
         self._apply_volume(value)
 
     def play(self, path: Path | None = None, volume: float | None = None) -> None:
         self.cancel_fade()
-        if path is not None and Path(path).resolve() != self.path:
+        if path is not None and (Path(path).resolve() != self.path
+                                 or (self.state == "stopped" and self.player.outdated())):
             self.path = None
             self.state = "stopped"
             self.player.open(Path(path))
             self.path = Path(path).resolve()
         if self.path is None:
-            raise AppError("재생할 음원을 선택하세요.")
+            raise AppError(tr("재생할 음원을 선택하세요."))
         if volume is not None:
-            self._apply_volume(_number(volume, "볼륨", 0, 100))
+            self._apply_volume(bounded_number(volume, tr("볼륨"), 0, 100))
         if self.state == "stopped":
             self.player.seek(0)
         self.player.play()
@@ -400,14 +352,14 @@ class AudioTransport:
 
     def seek(self, seconds: float) -> None:
         if self.path:
-            self.player.seek(_number(seconds, "재생 위치", 0, self.player.duration), self.state == "playing")
+            self.player.seek(bounded_number(seconds, tr("재생 위치"), 0, self.player.duration), self.state == "playing")
 
     def fade(self, start: float, end: float, seconds: float, *, stop_at_zero: bool = False) -> None:
-        start = _number(start, "시작 볼륨", 0, 100)
-        end = _number(end, "종료 볼륨", 0, 100)
-        seconds = _number(seconds, "페이드 시간", 0, 600)
+        start = bounded_number(start, tr("시작 볼륨"), 0, 100)
+        end = bounded_number(end, tr("종료 볼륨"), 0, 100)
+        seconds = bounded_number(seconds, tr("페이드 시간"), 0, 600)
         if self.path is None:
-            raise AppError("페이드할 음원을 먼저 재생하세요.")
+            raise AppError(tr("페이드할 음원을 먼저 재생하세요."))
         self.cancel_fade()
         self._apply_volume(start)
         generation, started = self._generation, self.clock()
@@ -447,6 +399,8 @@ def format_time(seconds: float) -> str:
 class StageAudioFrame(ctk.CTkFrame):
     """Local stage media list; constructor does not open a device or folder dialog."""
 
+    VIDEO_SEEK_DELAY = 150  # ms; every video seek starts a new decoder process.
+
     def __init__(self, parent, settings: dict, on_video=None, on_error=None, **kwargs) -> None:
         super().__init__(parent, fg_color="white", corner_radius=12, **kwargs)
         self.on_video = on_video
@@ -458,37 +412,42 @@ class StageAudioFrame(ctk.CTkFrame):
         self.selected: Path | None = None
         self.overrides: dict[str, dict] = {}
         self._rows: dict[Path, ctk.CTkFrame] = {}
+        self._badges: dict[Path, CategoryBadge] = {}
         self._folder_groups: dict[Path, tuple[ctk.CTkButton, ctk.CTkFrame]] = {}
         self._expanded_folders: set[Path] = set()
         self._closed = False
         self._poll_id = None
+        self._seek_id = None
         self._video_active = False
         self._video_path: Path | None = None
         self._pending: tuple[str, Path, float | None, float] | None = None
         self._preparation = AudioPreparation()
-        self.update_settings(settings)
+        self._default_folder = str(settings.get("audio_folder", ""))
+        self.defaults = TrackSettings()
         self.transport = AudioTransport(self, on_change=self._refresh_transport, on_error=self._error)
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(1, weight=1)
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 4))
         top.columnconfigure(0, weight=1)
-        label(top, text="음향 제어반", size=20, bold=True).grid(row=0, column=0, sticky="w")
-        button(top, text="폴더 선택", compact=True, command=self._choose_folder).grid(row=0, column=1)
-        button(top, text="새로고침", compact=True, command=self._reload).grid(row=0, column=2, padx=(6, 0))
-        self.folder_var = tk.StringVar(self, "음원은 BGM 번호순, 하위 폴더는 이름순으로 표시합니다.")
-        label(self, textvariable=self.folder_var, muted=True, wraplength=430).grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
+        button(top, text=tr("폴더 선택"), compact=True, command=self._choose_folder).grid(row=0, column=1)
+        button(top, text=tr("새로고침"), compact=True, command=self._reload).grid(row=0, column=2, padx=(6, 0))
+        self.folder_var = tk.StringVar(self, tr("음원은 BGM 번호순, 하위 폴더는 이름순으로 표시합니다."))
+        folder_label = label(top, textvariable=self.folder_var, muted=True, wraplength=300, justify="left")
+        folder_label.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        folder_label.bind("<Configure>", lambda event: folder_label.configure(
+            wraplength=max(120, event.width / self._get_widget_scaling())), add="+")
         self.list_frame = ctk.CTkScrollableFrame(self, fg_color=BACKGROUND, corner_radius=8)
-        self.list_frame.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 8))
+        self.list_frame.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
         self.list_frame.columnconfigure(0, weight=1)
-        self._empty = label(self.list_frame, text="음원 / 영상 폴더를 선택하세요. 하위 폴더도 함께 불러옵니다.", muted=True, wraplength=400)
+        self._empty = label(self.list_frame, text=tr("음원 / 영상 폴더를 선택하세요. 하위 폴더도 함께 불러옵니다."), muted=True, wraplength=400)
         self._empty.grid(row=0, column=0, padx=12, pady=20)
         current = ctk.CTkFrame(self, fg_color="#eaf1fc", corner_radius=8)
-        current.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
+        current.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
         current.columnconfigure(0, weight=1)
-        self.current_var = tk.StringVar(self, "현재 재생 · 선택한 음원 없음")
+        self.current_var = tk.StringVar(self, tr("현재 재생 · 선택한 음원 없음"))
         label(current, textvariable=self.current_var, bold=True, wraplength=430).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
-        button(current, text="음원 설정", compact=True, command=self._settings_selected).grid(row=0, column=1, padx=(4, 10), pady=(8, 0))
+        button(current, text=tr("음원 설정"), compact=True, command=self._settings_selected).grid(row=0, column=1, padx=(4, 10), pady=(8, 0))
         self.seek_slider = ctk.CTkSlider(current, from_=0, to=1, command=self._seek, height=16)
         self.seek_slider.set(0)
         self.seek_slider.grid(row=1, column=0, columnspan=2, sticky="ew", padx=14, pady=(4, 0))
@@ -496,11 +455,7 @@ class StageAudioFrame(ctk.CTkFrame):
         label(current, textvariable=self.time_var, muted=True, size=12).grid(row=2, column=0, columnspan=2, sticky="e", padx=14)
         controls = ctk.CTkFrame(current, fg_color="transparent")
         controls.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=(2, 6))
-        for col, (text, action) in enumerate((("페이드↑", "fade_in"), ("▶", "play"), ("Ⅱ", "pause"), ("■", "stop"), ("페이드↓", "fade_out"))):
-            controls.columnconfigure(col, weight=1)
-            control = button(controls, text=text, compact=True, command=lambda a=action: self._run(a))
-            control.configure(width=46)
-            control.grid(row=0, column=col, sticky="ew", padx=2)
+        self._transport_buttons(controls, lambda action: self._run(action), width=46)
         volume = ctk.CTkFrame(current, fg_color="transparent")
         volume.grid(row=4, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
         volume.columnconfigure(1, weight=1)
@@ -510,25 +465,41 @@ class StageAudioFrame(ctk.CTkFrame):
         self.volume_slider.set(100)
         self.volume_slider.grid(row=0, column=1, sticky="ew")
         self._poll_id = self.after(200, self._poll)
-        initial_folder = settings.get("audio_folder", "")
-        if initial_folder:
-            try:
-                self.load_folder(Path(initial_folder))
-            except AppError as exc:
-                self.folder_var.set(str(exc))
+        self.update_settings(settings)
+        self._load_default_folder()
+
+    @staticmethod
+    def _transport_buttons(parent, run, *, width: int, fade_width: int | None = None) -> None:
+        """The same five controls appear on every row and for the current cue."""
+        actions = ((tr("페이드↑"), "fade_in"), ("▶", "play"), ("Ⅱ", "pause"), ("■", "stop"), (tr("페이드↓"), "fade_out"))
+        for column, (text, action) in enumerate(actions):
+            parent.columnconfigure(column, weight=1)
+            control = button(parent, text=text, compact=True, command=lambda a=action: run(a))
+            control.configure(width=fade_width if fade_width and action.startswith("fade") else width)
+            control.grid(row=0, column=column, sticky="ew", padx=2)
 
     def update_settings(self, settings: dict) -> None:
-        audio = settings.get("audio", settings)
-        self.defaults = TrackSettings.from_dict(audio)
+        self.defaults = TrackSettings.from_dict(settings.get("audio", settings))
+        folder = str(settings.get("audio_folder", ""))
+        if folder != self._default_folder:
+            self._default_folder = folder
+            self._load_default_folder()
+
+    def _load_default_folder(self) -> None:
+        if self._default_folder:
+            try:
+                self.load_folder(Path(self._default_folder))
+            except AppError as exc:
+                self.folder_var.set(str(exc))
 
     def _error(self, error: Exception) -> None:
         if self.on_error:
             self.on_error(str(error))
         elif not self._closed:
-            messagebox.showerror("음향 제어", str(error), parent=self.winfo_toplevel())
+            messagebox.showerror(tr("음향 제어"), str(error), parent=self.winfo_toplevel())
 
     def _choose_folder(self) -> None:
-        folder = filedialog.askdirectory(parent=self.winfo_toplevel(), title="무대 음원 / 영상 폴더", initialdir=str(self.folder) if self.folder else None)
+        folder = filedialog.askdirectory(parent=self.winfo_toplevel(), title=tr("무대 음원 / 영상 폴더"), initialdir=str(self.folder) if self.folder else None)
         if folder:
             try:
                 self.load_folder(Path(folder))
@@ -542,6 +513,9 @@ class StageAudioFrame(ctk.CTkFrame):
             except AppError as exc:
                 self._error(exc)
 
+    def _show_folder_summary(self, note: str = "") -> None:
+        self.folder_var.set(tr("{folder} · {count}개", folder=short_path(self.folder), count=len(self.tracks)) + (f" · {note}" if note else ""))
+
     def load_folder(self, folder: Path) -> None:
         folder = Path(folder).resolve()
         tracks = list_media(folder)
@@ -551,20 +525,33 @@ class StageAudioFrame(ctk.CTkFrame):
                 overrides[(directory.relative_to(folder) / name).as_posix()] = data
         if self.folder != folder:
             self._expanded_folders.clear()
+            # Prepare this show now instead of finishing the previous one first.
+            self._preparation.discard_pending()
+        unchanged = self.folder == folder and self.tracks == tracks and bool(self._rows)
         self.folder, self.tracks, self.overrides = folder, tracks, overrides
         if self.selected not in tracks:
             self.selected = None
         self._pending = None
-        self.folder_var.set(f"{folder} · {len(tracks)}개")
+        self._show_folder_summary()
         for path in tracks:
             if path.suffix.lower() in AUDIO_EXTENSIONS:
                 self._preparation.request(path, amplification=self.track_settings(path).amplification)
+        if unchanged:
+            for path in tracks:
+                self._show_category(path)
+        else:
+            self._build_rows()
+        self._highlight_selected()
+
+    def _build_rows(self) -> None:
+        folder, tracks = self.folder, self.tracks
         for child in self.list_frame.winfo_children():
             child.destroy()
         self._rows.clear()
+        self._badges.clear()
         self._folder_groups.clear()
         if not tracks:
-            label(self.list_frame, text="지원하는 음원 / 영상 파일이 없습니다.", muted=True).grid(row=0, column=0, padx=12, pady=20)
+            label(self.list_frame, text=tr("지원하는 음원 / 영상 파일이 없습니다."), muted=True).grid(row=0, column=0, padx=12, pady=20)
         grouped: dict[Path, list[Path]] = {folder: []}
         for path in tracks:
             grouped.setdefault(path.parent, []).append(path)
@@ -587,6 +574,8 @@ class StageAudioFrame(ctk.CTkFrame):
                 header = button(parent, text=f"{'▼' if expanded else '▶'} {child.name}", compact=True,
                                 anchor="w", command=lambda p=child: self._toggle_folder(p))
                 header.grid(row=index, column=0, sticky="ew", pady=(6, 3))
+                header.bind("<Button-3>", lambda event, p=child: ask_category(
+                    self, event.x_root, event.y_root, lambda category: self._tag_folder(p, category)), add="+")
                 body = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
                 body.grid(row=index + 1, column=0, sticky="ew", padx=(14, 0))
                 body.columnconfigure(0, weight=1)
@@ -597,28 +586,52 @@ class StageAudioFrame(ctk.CTkFrame):
                 index += 2
 
         render(folder, self.list_frame)
-        self._highlight_selected()
 
     def _make_track_row(self, parent, index: int, path: Path) -> None:
-        row = ctk.CTkFrame(parent, fg_color="white", corner_radius=6)
+        row = ctk.CTkFrame(parent, corner_radius=6)
         row.grid(row=index, column=0, sticky="ew", pady=3)
-        row.columnconfigure(0, weight=1)
-        name = ("영상 · " if path.suffix.lower() in VIDEO_EXTENSIONS else "") + path.stem
-        title = label(row, text=name, bold=True, wraplength=230)
-        title.grid(row=0, column=0, sticky="ew", padx=(10, 4), pady=10)
+        row.columnconfigure(1, weight=1)
+        badge = CategoryBadge(row)
+        badge.configure(command=lambda p=path, b=badge: ask_category(
+            self, b.winfo_rootx(), b.winfo_rooty() + b.winfo_height(), lambda category: self._tag([p], category)))
+        badge.grid(row=0, column=0, padx=(8, 0), pady=10)
+        name = path.stem
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            name = tr("영상 · {name}", name=name)
+        title = label(row, text=name, bold=True, wraplength=230, justify="left")
+        title.grid(row=0, column=1, sticky="ew", padx=(8, 4), pady=10)
         tools = ctk.CTkFrame(row, fg_color="transparent")
-        tools.grid(row=0, column=1, sticky="e", padx=(0, 6), pady=8)
-        for col, (text, action) in enumerate((("페이드↑", "fade_in"), ("▶", "play"), ("Ⅱ", "pause"), ("■", "stop"), ("페이드↓", "fade_out"))):
-            tools.columnconfigure(col, weight=1)
-            control = button(tools, text=text, compact=True, command=lambda a=action, p=path: self._run(a, p))
-            control.configure(width=40 if action in {"fade_in", "fade_out"} else 28)
-            control.grid(row=0, column=col, sticky="ew", padx=2)
-        row.bind("<Configure>", lambda event, target=title: target.configure(wraplength=max(65, event.width - 250)), add="+")
+        tools.grid(row=0, column=2, sticky="e", padx=(0, 6), pady=8)
+        self._transport_buttons(tools, lambda action, p=path: self._run(action, p), width=28, fade_width=40)
+        # Everything beside the title keeps its size, so a long title wraps in what is left.
+        row.bind("<Configure>", lambda event: title.configure(wraplength=max(65, (
+            event.width - tools.winfo_reqwidth() - badge.winfo_reqwidth()) / self._get_widget_scaling() - 30)), add="+")
         for widget in (row, title):
             widget.bind("<Button-1>", lambda _event, p=path: self._select(p), add="+")
             widget.bind("<Double-Button-1>", lambda _event, p=path: self._run("play", p), add="+")
             widget.bind("<Button-3>", lambda event, p=path: self._context(event, p), add="+")
-        self._rows[path] = row
+        self._rows[path], self._badges[path] = row, badge
+        self._show_category(path)
+
+    def category(self, path: Path) -> str | None:
+        return category_of(path, self.overrides.get(self._track_key(path)))
+
+    def _show_category(self, path: Path) -> None:
+        category = self.category(path)
+        self._badges[path].set_category(category)
+        self._rows[path].configure(fg_color=CATEGORY_TINTS[category])
+
+    def _tag_folder(self, directory: Path, category: str | None) -> None:
+        self._tag([path for path in self.tracks if path.is_relative_to(directory)], category)
+
+    def _tag(self, paths: list[Path], category: str | None) -> None:
+        try:
+            for path in paths:
+                entry = set_category(path, category)
+                self._remember(path, entry)
+                self._show_category(path)
+        except (AppError, OSError) as exc:
+            self._error(exc)
 
     def _toggle_folder(self, directory: Path) -> None:
         header, body = self._folder_groups[directory]
@@ -646,7 +659,10 @@ class StageAudioFrame(ctk.CTkFrame):
     def _context(self, event, path: Path) -> None:
         self._select(path)
         menu = tk.Menu(self, tearoff=False)
-        menu.add_command(label="이 음원 설정", command=lambda: self._settings_dialog(path))
+        menu.add_command(label=tr("이 음원 설정"), command=lambda: self._settings_dialog(path))
+        menu.add_separator()
+        for text, category in ((tr("BGM 딱지"), BGM), (tr("SFX 딱지"), SFX), (tr("자동 (파일명·폴더 기준)"), None)):
+            menu.add_command(label=text, command=lambda c=category: self._tag([path], c))
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -662,20 +678,7 @@ class StageAudioFrame(ctk.CTkFrame):
         return TrackSettings.from_dict(values, self.defaults)
 
     def _read_directory_settings(self, directory: Path) -> dict[str, dict]:
-        settings_file = directory / CUE_SETTINGS_FILE
-        try:
-            raw = json.loads(settings_file.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                raise ValueError("설정은 JSON 객체여야 합니다.")
-            for name, data in raw.items():
-                if not isinstance(data, dict):
-                    raise ValueError(f"{name}: 음원 설정을 읽을 수 없습니다.")
-                TrackSettings.from_dict(data, self.defaults)
-            return raw
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, AppError) as exc:
-            raise AppError(f"음원별 설정 파일을 확인하세요.\n{settings_file}\n{exc}") from exc
+        return read_directory_settings(directory, self.defaults)
 
     def _track_key(self, path: Path) -> str:
         try:
@@ -685,22 +688,21 @@ class StageAudioFrame(ctk.CTkFrame):
 
     def _save_track_settings(self, path: Path, values: dict | None) -> None:
         """Keep same-name cues independent and retain per-directory settings files."""
-        local = self._read_directory_settings(path.parent)
-        if values is None:
-            local.pop(path.name, None)
-        else:
-            local[path.name] = asdict(TrackSettings.from_dict(values))
-        destination = path.parent / CUE_SETTINGS_FILE
-        temporary = destination.with_name(destination.name + ".tmp")
-        temporary.write_text(json.dumps(local, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(destination)
+        previous = self._read_directory_settings(path.parent).get(path.name, {})
+        entry = {} if values is None else asdict(TrackSettings.from_dict(values))
+        # Volume defaults and the BGM/SFX tag are separate choices.
+        if "category" in previous:
+            entry["category"] = previous["category"]
+        write_track_entry(path, entry)
+        self._remember(path, entry)
+
+    def _remember(self, path: Path, entry: dict | None) -> None:
         if self.folder and path.is_relative_to(self.folder):
             updated = dict(self.overrides)
-            key = self._track_key(path)
-            if values is None:
-                updated.pop(key, None)
+            if entry:
+                updated[self._track_key(path)] = entry
             else:
-                updated[key] = local[path.name]
+                updated.pop(self._track_key(path), None)
             self.overrides = updated
 
     def _settings_selected(self) -> None:
@@ -715,68 +717,79 @@ class StageAudioFrame(ctk.CTkFrame):
             self._error(exc)
             return
         dialog = ctk.CTkToplevel(self)
-        dialog.title("이 음원 설정")
+        dialog.title(tr("이 음원 설정"))
         dialog.geometry("440x560")
         dialog.transient(self.winfo_toplevel())
         dialog.columnconfigure(1, weight=1)
         label(dialog, text=path.name, bold=True, wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w", padx=16, pady=14)
-        descriptions = {"default_volume": "일반 재생 기본 볼륨 (%)", "amplification": "음원 증폭 (%)",
-                        "fade_in_seconds": "페이드인 시간 (초)",
-                        "fade_in_from": "페이드인 시작 (%)", "fade_in_to": "페이드인 종료 (%)",
-                        "fade_out_seconds": "페이드아웃 시간 (초)", "fade_out_from": "페이드아웃 시작 (%)",
-                        "fade_out_to": "페이드아웃 종료 (%)"}
+        names = {**LABELS, "amplification": "음원 증폭 (%)"}
         variables = {}
         for row_index, (key, value) in enumerate(values.items(), start=1):
-            label(dialog, text=descriptions[key]).grid(row=row_index, column=0, padx=16, pady=7, sticky="w")
+            label(dialog, text=tr(names[key])).grid(row=row_index, column=0, padx=16, pady=7, sticky="w")
             variable = tk.StringVar(dialog, f"{value:g}")
             ctk.CTkEntry(dialog, textvariable=variable, width=100, font=font()).grid(row=row_index, column=1, padx=16, pady=7, sticky="ew")
             variables[key] = variable
-        error_var = tk.StringVar(dialog, "증폭 100%는 원본 음량입니다. 설정은 이 폴더에 저장됩니다.")
+        error_var = tk.StringVar(dialog, tr("증폭 100%는 원본 음량입니다. 설정은 이 폴더에 저장됩니다."))
         label(dialog, textvariable=error_var, size=12, wraplength=400).grid(row=9, column=0, columnspan=2, padx=16, pady=8)
 
         def save(reset=False):
             try:
-                self._save_track_settings(path, None if reset else {k: v.get() for k, v in variables.items()})
+                if reset:
+                    self._save_track_settings(path, None)
+                else:
+                    checked = {key: bounded_number(variable.get(), tr(names[key]), 0,
+                                                   600 if key.endswith("seconds") else 1000 if key == "amplification" else 100)
+                               for key, variable in variables.items()}
+                    self._save_track_settings(path, checked)
                 dialog.destroy()
             except (OSError, AppError) as exc:
                 error_var.set(str(exc))
 
-        button(dialog, text="전역 기본값 사용", command=lambda: save(True)).grid(row=10, column=0, padx=16, pady=10, sticky="ew")
-        button(dialog, text="저장", accent=True, command=save).grid(row=10, column=1, padx=16, pady=10, sticky="ew")
-        dialog.after(50, dialog.grab_set)
+        button(dialog, text=tr("전역 기본값 사용"), command=lambda: save(True)).grid(row=10, column=0, padx=16, pady=10, sticky="ew")
+        button(dialog, text=tr("저장"), accent=True, command=save).grid(row=10, column=1, padx=16, pady=10, sticky="ew")
+        dialog.after(50, lambda: dialog.winfo_exists() and dialog.grab_set())
 
     def _resolve_target(self, target: str) -> Path | None:
         if not target:
             return (self._video_path if self._video_active else self.transport.path) or self.selected
         target = target.strip().replace("\\", "/")
-        if "/" in target and self.__dict__.get("folder"):
+        if "/" in target and self.folder:
             relative_target = target.removeprefix("./").casefold()
             qualified = [p for p in self.tracks if self._track_key(p).casefold() == relative_target
                          or Path(self._track_key(p)).with_suffix("").as_posix().casefold() == relative_target]
             if len(qualified) == 1:
                 return qualified[0]
-        exact = [p for p in self.tracks if p.name.casefold() == target.casefold() or p.stem.casefold() == target.casefold()]
-        if len(exact) == 1:
-            return exact[0]
-        if len(exact) > 1:
-            raise AppError(f"같은 이름의 음원이 여러 개입니다: {target}\n하위 폴더를 포함한 파일명을 지정하세요. (예: 오프닝/{exact[0].name})")
-        number_text = re.sub(r"^bgm", "", target.strip(), flags=re.IGNORECASE)
-        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", number_text):
-            matches = [p for p in self.tracks if cue_number(p) == Decimal(number_text)]
-            if len(matches) == 1:
-                return matches[0]
-            if len(matches) > 1:
-                raise AppError(f"BGM {number_text}번이 여러 개입니다. 정확한 파일명을 지정하세요.")
-        raise AppError(f"연결한 음원을 찾을 수 없습니다: {target}\n음원 폴더와 BGM 번호를 확인하세요.")
+        name = target.casefold()
+        matches = [p for p in self.tracks if name in (p.name.casefold(), p.stem.casefold())]
+        # Matching loudness or cutting turns a WAV cue into an MP3 of the same name.
+        if not matches and Path(name).suffix in AUDIO_EXTENSIONS:
+            matches = [p for p in self.tracks if p.stem.casefold() == Path(name).stem and p.suffix.lower() == ".mp3"]
+        if len(matches) > 1:
+            raise AppError(tr("같은 이름의 음원이 여러 개입니다: {target}\n하위 폴더를 포함한 파일명을 지정하세요. (예: 오프닝/{name})",
+                              target=target, name=matches[0].name))
+        if matches:
+            return matches[0]
+        numbered = re.fullmatch(r"(bgm|sfx)?\s*([0-9]+(?:\.[0-9]+)?)", target.strip(), re.IGNORECASE)
+        if numbered:
+            number = Decimal(numbered[2])
+            # A bare number means BGM, as before; it reaches an SFX only if no BGM has it.
+            for category in ([numbered[1].lower()] if numbered[1] else (BGM, SFX)):
+                matches = [p for p in self.tracks if cue_number(p, category) == number]
+                if len(matches) > 1:
+                    raise AppError(tr("{category} {number}번이 여러 개입니다. 정확한 파일명을 지정하세요.",
+                                      category=category.upper(), number=numbered[2]))
+                if matches:
+                    return matches[0]
+        raise AppError(tr("연결한 음원을 찾을 수 없습니다: {target}\n음원 폴더와 BGM 번호를 확인하세요.", target=target))
 
     def execute_cue(self, action: str, target: str = "", value: float | None = None) -> None:
         aliases = {"fadein": "fade_in", "fadeout": "fade_out", "resume": "play"}
         action = aliases.get(action, action)
         if action not in {"play", "pause", "stop", "fade_in", "fade_out", "volume", "seek"}:
-            raise AppError(f"지원하지 않는 음원 동작입니다: {action}")
+            raise AppError(tr("지원하지 않는 음원 동작입니다: {action}", action=action))
         path = self._resolve_target(target)
         if path is None:
-            raise AppError("음원 폴더에서 재생할 음원을 선택하세요.")
+            raise AppError(tr("음원 폴더에서 재생할 음원을 선택하세요."))
         self._perform(action, path, value)
 
     def _run(self, action: str, path: Path | None = None) -> None:
@@ -789,62 +802,35 @@ class StageAudioFrame(ctk.CTkFrame):
             self._error(exc)
 
     def _perform(self, action: str, path: Path, value: float | None = None) -> None:
-        config = self.track_settings(path)
-        is_video = path.suffix.lower() in VIDEO_EXTENSIONS
         if action in {"volume", "seek"}:
-            value = _number(value, "볼륨" if action == "volume" else "재생 위치", 0,
-                            100 if action == "volume" else float("inf"))
+            value = bounded_number(value, tr("볼륨") if action == "volume" else tr("재생 위치"), 0,
+                                   100 if action == "volume" else float("inf"))
         if self._pending and action in {"stop", "pause"}:
             pending_path = self._pending[1]
             self._pending = None
             if pending_path == path and self.transport.path != path.resolve():
-                self.folder_var.set(f"{self.folder} · {len(self.tracks)}개 · 재생 대기 취소")
+                self._show_folder_summary(tr("재생 대기 취소"))
                 return
         if action in {"play", "fade_in"}:
             # Any later GO supersedes pending playback, even if its source is
             # already cached or is a projector video.
             self._pending = None
-        if is_video:
-            if action == "play":
-                if not self.on_video:
-                    raise AppError("프로젝터 영상 재생기가 연결되지 않았습니다.")
-                self.transport.stop()
-                if self._video_active and self._video_path == path and self.on_video_action:
-                    self.on_video_action("play", path, None)
-                else:
-                    self.on_video(path)
-                self._video_active = True
-                self._video_path = path
-            elif self.on_video_action:
-                if action == "fade_in" and (not self._video_active or self._video_path != path):
-                    if not self.on_video:
-                        raise AppError("프로젝터 영상 재생기가 연결되지 않았습니다.")
-                    self.transport.stop()
-                    self.on_video(path)
-                    self._video_active = True
-                    self._video_path = path
-                elif self._video_path != path:
-                    raise AppError(f"현재 재생 중인 영상이 아닙니다: {path.name}")
-                self.on_video_action(action, path, value)
-                if action == "stop":
-                    self._video_active = False
-            else:
-                raise AppError("이 영상 제어 기능을 사용할 수 없습니다.")
-            self._select(path)
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            self._perform_video(action, path, value)
             return
+        config = self.track_settings(path)
         if action in {"play", "fade_in"}:
-            config = self.track_settings(path)
             prepared = self._preparation.cached(path, config.amplification)
             if prepared is None:
                 self._pending = (action, path, value, config.amplification)
                 self._select(path)
-                self.folder_var.set(f"음원 준비 중 · {path.name} (준비되면 재생합니다. ■로 취소)")
+                self.folder_var.set(tr("음원 준비 중 · {name} (준비되면 재생합니다. ■로 취소)", name=path.name))
                 self._preparation.request(path, urgent=True, amplification=config.amplification)
                 return
             self.transport.player.prepared_paths[path.resolve()] = prepared
         # A row's pause/stop/out button must never operate a different live cue.
-        if action in {"pause", "stop", "fade_out", "volume", "seek"} and self.transport.path != path.resolve():
-            raise AppError(f"현재 재생 중인 음원이 아닙니다: {path.name}")
+        elif self.transport.path != path.resolve():
+            raise AppError(tr("현재 재생 중인 음원이 아닙니다: {name}", name=path.name))
         if action in {"play", "fade_in"} and self._video_active and self.on_video_action:
             self.on_video_action("stop", self._video_path, None)
             self._video_active = False
@@ -868,19 +854,45 @@ class StageAudioFrame(ctk.CTkFrame):
         elif action == "seek":
             self.transport.seek(value)
 
+    def _perform_video(self, action: str, path: Path, value: float | None) -> None:
+        def start() -> None:
+            if not self.on_video:
+                raise AppError(tr("프로젝터 영상 재생기가 연결되지 않았습니다."))
+            self.transport.stop()
+            self.on_video(path)
+            self._video_active = True
+            self._video_path = path
+
+        active = self._video_active and self._video_path == path
+        if action == "play" and not (active and self.on_video_action):
+            start()
+        elif not self.on_video_action:
+            raise AppError(tr("이 영상 제어 기능을 사용할 수 없습니다."))
+        else:
+            if action == "fade_in" and not active:
+                start()
+            elif self._video_path != path:
+                raise AppError(tr("현재 재생 중인 영상이 아닙니다: {name}", name=path.name))
+            if action == "play":
+                self.transport.stop()
+            self.on_video_action(action, path, value)
+            if action == "stop":
+                self._video_active = False
+        self._select(path)
+
     def _refresh_transport(self) -> None:
-        if self._closed or not hasattr(self, "current_var"):
+        if self._closed or not hasattr(self, "volume_slider"):
             return
         path = self.transport.path
-        state = {"playing": "재생 중", "paused": "일시정지", "stopped": "정지"}.get(self.transport.state, "정지")
+        states = {"playing": tr("재생 중"), "paused": tr("일시정지"), "stopped": tr("정지")}
         if self._video_active and self._video_path:
-            self.current_var.set(f"프로젝터 영상 · {self._video_path.stem}")
+            self.current_var.set(tr("프로젝터 영상 · {name}", name=self._video_path.stem))
         elif path:
-            self.current_var.set(f"{state} · {path.stem}")
+            self.current_var.set(f"{states[self.transport.state]} · {path.stem}")
         elif self.selected:
-            self.current_var.set(f"선택 · {self.selected.stem}")
+            self.current_var.set(tr("선택 · {name}", name=self.selected.stem))
         else:
-            self.current_var.set("현재 재생 · 선택한 음원 없음")
+            self.current_var.set(tr("현재 재생 · 선택한 음원 없음"))
         self.volume_var.set(f"{self.transport.volume:.0f}%")
         self.volume_slider.set(self.transport.volume)
 
@@ -895,73 +907,87 @@ class StageAudioFrame(ctk.CTkFrame):
             self._error(exc)
 
     def _seek(self, value: float) -> None:
+        if self._video_active and self.on_video_action:
+            # Dragging sends dozens of positions; only the one it settles on
+            # should restart the projector's decoder.
+            if self._seek_id is not None:
+                self.after_cancel(self._seek_id)
+            self._seek_id = self.after(self.VIDEO_SEEK_DELAY, lambda: self._seek_video(value))
+            return
         try:
-            if self._video_active and self.on_video_action:
-                self.on_video_action("seek", self._video_path, value)
-            else:
-                self.transport.seek(value)
+            self.transport.seek(value)
         except AppError as exc:
             self._error(exc)
 
-    def _poll(self) -> None:
-        self._poll_id = None
-        if self._closed:
+    def _seek_video(self, value: float) -> None:
+        self._seek_id = None
+        if not self._video_active:
             return
+        try:
+            self.on_video_action("seek", self._video_path, value)
+        except AppError as exc:
+            self._error(exc)
+
+    def _drain_preparation(self) -> None:
         while True:
             try:
                 path, amplification, prepared, error = self._preparation.events.get_nowait()
             except queue.Empty:
-                break
+                return
             if prepared:
                 self.transport.player.prepared_paths[path] = prepared
             if self._pending and self._pending[1].resolve() == path and self._pending[3] == amplification:
                 action, pending_path, value, _gain = self._pending
                 self._pending = None
                 if self.folder:
-                    self.folder_var.set(f"{self.folder} · {len(self.tracks)}개")
-                if error:
-                    self._error(AppError(error))
-                else:
-                    try:
-                        self._perform(action, pending_path, value)
-                    except (AppError, OSError) as exc:
-                        self._error(exc)
-        try:
-            if self._video_active and self.video_status:
-                snapshot = self.video_status()
-                if snapshot.get("state") == "stopped":
-                    self._video_active = False
-                    self._video_path = None
-                    self._refresh_transport()
-                else:
-                    duration = float(snapshot.get("duration", 0))
-                    position = float(snapshot.get("position", 0))
-                    volume = float(snapshot.get("volume", 100))
-                    self.seek_slider.configure(to=max(1, duration))
-                    self.seek_slider.set(position)
-                    self.volume_slider.set(volume)
-                    self.volume_var.set(f"{volume:.0f}%")
-                    self.time_var.set(f"{format_time(position)} / {format_time(duration)}")
-                    self._poll_id = self.after(200, self._poll)
-                    return
-            player = self.transport.player
-            duration = player.duration
-            position = player.position()
-            if self.transport.state == "playing" and player.mode() == "stopped":
-                self.transport.cancel_fade()
-                self.transport.state = "stopped"
-                self._refresh_transport()
+                    self._show_folder_summary()
+                try:
+                    if error:
+                        raise AppError(error)
+                    self._perform(action, pending_path, value)
+                except (AppError, OSError) as exc:
+                    self._error(exc)
+
+    def _show_position(self, position: float, duration: float) -> None:
+        if self._seek_id is None:  # Do not pull the slider away from a drag.
             self.seek_slider.configure(to=max(1, duration))
             self.seek_slider.set(position)
-            self.time_var.set(f"{format_time(position)} / {format_time(duration)}")
-        except AppError as exc:
+        self.time_var.set(f"{format_time(position)} / {format_time(duration)}")
+
+    def _poll(self) -> None:
+        self._poll_id = None
+        if self._closed:
+            return
+        try:
+            self._drain_preparation()
+            self._poll_playback()
+        except (AppError, OSError) as exc:
             # Close a failed device so repeated polling cannot produce a dialog loop.
-            try:
-                self.transport.close()
-            except AppError:
-                pass
+            self.transport.close()
             self._error(exc)
-        self._poll_id = self.after(200, self._poll)
+        finally:
+            if not self._closed:
+                self._poll_id = self.after(200, self._poll)
+
+    def _poll_playback(self) -> None:
+        if self._video_active and self.video_status:
+            snapshot = self.video_status()
+            if snapshot.get("state") != "stopped":
+                volume = float(snapshot.get("volume", 100))
+                self.volume_slider.set(volume)
+                self.volume_var.set(f"{volume:.0f}%")
+                self._show_position(float(snapshot.get("position", 0)), float(snapshot.get("duration", 0)))
+                return
+            self._video_active = False
+            self._video_path = None
+            self._refresh_transport()
+        player = self.transport.player
+        position = player.position()
+        if self.transport.state == "playing" and player.mode() == "stopped":
+            self.transport.cancel_fade()
+            self.transport.state = "stopped"
+            self._refresh_transport()
+        self._show_position(position, player.duration)
 
     def stop_all(self) -> None:
         """Unconditional mode-leave/installer transport stop, including pending GO."""
@@ -973,16 +999,23 @@ class StageAudioFrame(ctk.CTkFrame):
         self._video_path = None
         self._refresh_transport()
 
+    def release_files(self) -> None:
+        """Let go of every source so that the editor can replace files."""
+        self.transport.close()
+        self._preparation.discard_pending()
+        self._refresh_transport()
+
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        if self._poll_id is not None:
-            try:
-                self.after_cancel(self._poll_id)
-            except tk.TclError:
-                pass
-            self._poll_id = None
+        for timer in (self._poll_id, self._seek_id):
+            if timer is not None:
+                try:
+                    self.after_cancel(timer)
+                except tk.TclError:
+                    pass
+        self._poll_id = self._seek_id = None
         self.transport.close()
         self._pending = None
         self._preparation.close()

@@ -12,7 +12,11 @@ from unittest.mock import patch
 import urllib.error
 import urllib.request
 
+from i18n import set_language
 import scene_updates as updates
+
+# Messages are asserted in Korean, whatever language Windows displays.
+set_language("ko")
 
 
 INSTALLER = b"MZ" + bytes(range(256)) * 20

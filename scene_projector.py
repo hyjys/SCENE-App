@@ -8,7 +8,6 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
-import math
 from pathlib import Path
 import queue
 import re
@@ -22,20 +21,12 @@ import wave
 from PIL import Image, ImageEnhance, ImageOps, ImageTk
 
 from backend import AppError, _creation_flags, _executable
+from i18n import tr
 from scene_audio import MciPlayer
 from scene_blackscreen import choose_secondary, list_monitors
+from scene_library import bounded_number
 
 FPS = 25
-
-
-def _finite(value, name, maximum=float("inf")):
-    try:
-        number = float(value)
-    except (TypeError, ValueError) as exc:
-        raise AppError(f"{name}: 숫자를 입력하세요.") from exc
-    if isinstance(value, bool) or not math.isfinite(number) or not 0 <= number <= maximum:
-        raise AppError(f"{name}: 0~{maximum:g} 범위의 숫자를 입력하세요.")
-    return number
 
 
 def _duration(log):
@@ -126,7 +117,7 @@ def _prepare(session):
         session.duration = _duration(log)
         if code:
             if "does not contain any stream" not in log:
-                raise AppError(log[-1800:] or "영상 오디오를 준비할 수 없습니다.")
+                raise AppError(log[-1800:] or tr("영상 오디오를 준비할 수 없습니다."))
         elif audio.is_file() and audio.stat().st_size > 44:
             session.audio = audio
             with wave.open(str(audio), "rb") as pcm:
@@ -173,7 +164,7 @@ def _decode(session, job):
             diagnostics.seek(0)
             detail = diagnostics.read(4096).decode("utf-8", errors="replace")
         if code or (index == 0 and (not session.duration or job.offset < session.duration - 1 / FPS)):
-            raise AppError(detail[-1800:] or "영상 프레임이 없습니다.")
+            raise AppError(detail[-1800:] or tr("영상 프레임이 없습니다."))
         _put(session, job, ("end", max(session.duration, job.offset + index / FPS)))
     except Exception as exc:
         _put(session, job, ("error", str(exc)))
@@ -267,10 +258,10 @@ class ProjectorController:
     def play(self, path):
         path = Path(path).resolve()
         if not path.is_file():
-            raise AppError(f"영상 파일을 찾을 수 없습니다.\n{path}")
+            raise AppError(tr("영상 파일을 찾을 수 없습니다.\n{path}", path=path))
         target = choose_secondary(list_monitors())
         if target is None:
-            raise AppError("보조 화면을 연결하고 Windows 화면 모드를 '확장'으로 설정하세요.")
+            raise AppError(tr("보조 화면을 연결하고 Windows 화면 모드를 '확장'으로 설정하세요."))
         if self.running and self.path == path:
             self.resume()
             return
@@ -303,7 +294,7 @@ class ProjectorController:
             session.threads.append(thread)
             thread.start()
             self._start_decoder(0)
-            self.on_status("영상 준비 중 · " + path.name)
+            self.on_status(tr("영상 준비 중 · {name}", name=path.name))
             self._schedule_tick()
         except Exception:
             self.stop()
@@ -343,7 +334,7 @@ class ProjectorController:
                 self.player.play()
         self._started = self.clock()
         self._paused_at = self._started if paused else None
-        self.on_status(("영상 일시정지 · " if paused else "재생 중 · ") + self.path.name)
+        self.on_status(tr("영상 일시정지 · {name}" if paused else "재생 중 · {name}", name=self.path.name))
         if self._fade_spec and not paused:
             self._begin_fade()
 
@@ -359,7 +350,7 @@ class ProjectorController:
                 target = next((m for m in monitors if m.device == self._monitor.device and not m.primary), None)
                 if target is None:
                     self.stop()
-                    self.on_status("보조 화면 연결이 끊겨 영상을 정지했습니다.")
+                    self.on_status(tr("보조 화면 연결이 끊겨 영상을 정지했습니다."))
                     return
                 if target != self._monitor:
                     self._monitor = target
@@ -374,7 +365,7 @@ class ProjectorController:
                 if event == "error":
                     raise AppError(value)
                 if self.duration and self._offset > self.duration:
-                    raise AppError("재생 위치가 영상 길이를 초과합니다.")
+                    raise AppError(tr("재생 위치가 영상 길이를 초과합니다."))
             image = None
             for _ in range(8):
                 if self._pending is None:
@@ -389,7 +380,7 @@ class ProjectorController:
                     # Hold the last frame for its full duration.
                     if self._started is None or self.position + .001 >= data:
                         self.stop()
-                        self.on_status("영상 재생 완료")
+                        self.on_status(tr("영상 재생 완료"))
                         return
                     break
                 if self._started is None:
@@ -407,7 +398,7 @@ class ProjectorController:
                 self._draw()
         except Exception as exc:
             self.stop()
-            self.on_status("영상 오류 · " + str(exc))
+            self.on_status(tr("영상 오류 · {error}", error=exc))
             return
         self._schedule_tick()
 
@@ -431,7 +422,7 @@ class ProjectorController:
             self._paused_at = self.clock()
             if self._audio_open:
                 self.player.pause()
-            self.on_status("영상 일시정지")
+            self.on_status(tr("영상 일시정지"))
 
     def resume(self):
         if self.running and self.held_black:
@@ -450,12 +441,12 @@ class ProjectorController:
                 self.player.play()
             if self._fade_spec and self._started is not None:
                 self._begin_fade()
-            self.on_status("영상 재생 중")
+            self.on_status(tr("영상 재생 중"))
 
     def seek(self, value):
-        seconds = _finite(value, "재생 위치", self.duration if self.duration > 0 else float("inf"))
+        seconds = bounded_number(value, tr("재생 위치"), 0, self.duration if self.duration > 0 else float("inf"))
         if not self.running:
-            raise AppError("프로젝터에서 영상을 먼저 재생하세요.")
+            raise AppError(tr("프로젝터에서 영상을 먼저 재생하세요."))
         self._cancel_fade()
         paused = self._paused_at is not None
         if self._audio_open:
@@ -465,7 +456,7 @@ class ProjectorController:
         self._started = self._pending = None
         self._paused_at = self.clock() if paused else None
         self._start_decoder(seconds)
-        self.on_status(f"영상 이동 중 · {seconds:g}초")
+        self.on_status(tr("영상 이동 중 · {seconds}초", seconds=f"{seconds:g}"))
 
     def _apply_volume(self, value):
         self.volume = value
@@ -473,7 +464,7 @@ class ProjectorController:
             self.player.set_volume(value)
 
     def set_volume(self, value):
-        value = _finite(value, "볼륨", 100)
+        value = bounded_number(value, tr("볼륨"), 0, 100)
         self._cancel_fade()
         self._apply_volume(value)
 
@@ -488,9 +479,11 @@ class ProjectorController:
             self._fade_timer = None
 
     def fade(self, seconds, start, end):
-        seconds, start, end = _finite(seconds, "페이드 시간", 600), _finite(start, "시작 볼륨", 100), _finite(end, "종료 볼륨", 100)
+        seconds = bounded_number(seconds, tr("페이드 시간"), 0, 600)
+        start = bounded_number(start, tr("시작 볼륨"), 0, 100)
+        end = bounded_number(end, tr("종료 볼륨"), 0, 100)
         if not self.running:
-            raise AppError("페이드할 영상을 먼저 재생하세요.")
+            raise AppError(tr("페이드할 영상을 먼저 재생하세요."))
         self._cancel_fade()
         self._apply_volume(start)
         self.opacity = start / 100
@@ -524,10 +517,10 @@ class ProjectorController:
                 elif end == 0:
                     self.pause()
                     self.held_black = True
-                    self.on_status("영상 암전 · " + self.path.name)
+                    self.on_status(tr("영상 암전 · {name}", name=self.path.name))
             except Exception as exc:
                 self.stop()
-                self.on_status("영상 오류 · " + str(exc))
+                self.on_status(tr("영상 오류 · {error}", error=exc))
 
         step()
 
@@ -566,7 +559,7 @@ class ProjectorController:
         self.held_black = False
         if session:
             threading.Thread(target=_cleanup, args=(session,), name="scene-video-cleanup", daemon=True).start()
-        self.on_status("영상 정지")
+        self.on_status(tr("영상 정지"))
 
     close = stop
 
