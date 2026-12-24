@@ -9,11 +9,14 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import tkinter as tk
 from tkinter import font as tkfont
 
 import customtkinter as ctk
 
+from backend import AppError
+from i18n import tr
 import scene_waveform as wave
 from ui_theme import (ACCENT, BACKGROUND, CATEGORY_COLORS, CATEGORY_LABELS, CATEGORY_TINTS, CATEGORY_WAVES,
                       FONT_FAMILY, MUTED, TEXT, ask_category)
@@ -30,6 +33,15 @@ def format_position(seconds: float, digits: int = 3) -> str:
     whole, fraction = divmod(ticks, 10 ** digits)
     text = f"{whole // 60}:{whole % 60:02d}"
     return f"{text}.{fraction:0{digits}d}" if digits else text
+
+
+def parse_position(text: str) -> float:
+    """Read ``83.5``, ``1:23.5`` or ``1:02:03`` as seconds."""
+    match = re.fullmatch(r"\s*(?:(?:(\d+):)?(\d+):)?(\d+(?:\.\d*)?|\.\d+)\s*", text)
+    if not match:
+        raise AppError(tr("시간은 분:초 또는 초로 입력하세요. (예: 1:23.5)"))
+    hours, minutes, seconds = (float(part or 0) for part in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
 
 
 def shorten(text: str, font: tkfont.Font, width: float) -> str:
@@ -84,6 +96,15 @@ class _Scaled(ctk.CTkFrame):
         self._redraw_id = None
         self.redraw()
 
+    def show_bar(self, bar: ctk.CTkScrollbar, needed: bool) -> None:
+        """Blend an unneeded scrollbar into the background.
+
+        Taking it out of the grid while its page is being mapped can leave it on screen.
+        """
+        color = "#b4c1d4" if needed else "white"
+        if bar.cget("button_color") != color:
+            bar.configure(button_color=color, button_hover_color="#8fa0b8" if needed else "white")
+
     def redraw(self) -> None:
         raise NotImplementedError
 
@@ -94,63 +115,57 @@ class _Scaled(ctk.CTkFrame):
         super().destroy()
 
 
-class WaveView(_Scaled):
-    """Waveform with a time ruler, selection, zoom and playhead, in source frames."""
+class TimeView(_Scaled):
+    """A canvas along a time axis: ruler, zoom, scrolling and playhead, in frames.
+
+    A subclass provides ``frames`` and ``rate``, places the canvas and draws.
+    """
 
     CLOSEST = .5  # Frames per pixel at the highest zoom.
 
-    def __init__(self, parent, *, on_select: Callable[[], None]) -> None:
-        super().__init__(parent, fg_color="white", corner_radius=8)
-        self.on_select = on_select
-        self.pcm: wave.PcmFile | None = None
-        self.peaks: wave.Peaks | None = None
-        self.timeline: wave.Timeline = ()
-        self.category: str | None = None
-        self.selection = (0, 0)
+    def __init__(self, parent, **kwargs) -> None:
+        super().__init__(parent, fg_color="white", corner_radius=8, **kwargs)
         self.playhead: int | None = None
         self.start = 0.0
         self.frames_per_pixel = 1.0
-        self._message = ""
         self._fitted = True
-        self._anchor: int | None = None
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
         self.canvas = tk.Canvas(self, background="white", highlightthickness=0, takefocus=True, height=self.px(180))
-        self.canvas.grid(row=0, column=0, sticky="nsew", padx=6, pady=(6, 0))
         self.scrollbar = ctk.CTkScrollbar(self, orientation="horizontal", command=self._scroll, height=14)
-        self.scrollbar.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
         self.canvas.bind("<Configure>", self._resized)
         self.canvas.bind("<ButtonPress-1>", self._press)
         self.canvas.bind("<B1-Motion>", self._drag)
         self.canvas.bind("<ButtonRelease-1>", self._release)
-        self.canvas.bind("<Double-Button-1>", self._select_piece)
         self.canvas.bind("<Motion>", self._hover)
         self.canvas.bind("<MouseWheel>", self._wheel)
 
-    # Contents -----------------------------------------------------------------
+    @property
+    def frames(self) -> int:
+        raise NotImplementedError
 
-    def show(self, pcm: wave.PcmFile, peaks: wave.Peaks, timeline: wave.Timeline, category: str | None) -> None:
-        self.pcm, self.peaks, self.timeline, self.category = pcm, peaks, timeline, category
-        self.selection, self.playhead, self._message = (0, 0), None, ""
-        self.fit()
+    @property
+    def rate(self) -> int:
+        raise NotImplementedError
 
-    def clear(self, message: str = "") -> None:
-        self.pcm = self.peaks = self.playhead = None
-        self.timeline, self.selection, self._message = (), (0, 0), message
-        self.redraw_soon()
+    @property
+    def cursor_frame(self) -> int:
+        """Where zooming with the buttons is centred."""
+        return 0
 
-    def set_timeline(self, timeline: wave.Timeline, selection: tuple[int, int]) -> None:
-        self.timeline, self.selection, self.playhead = timeline, selection, None
-        if self._fitted:
-            self.fit()
-        else:
-            self._move_to(self.start)
+    @property
+    def width(self) -> int:
+        return max(1, self.canvas.winfo_width())
 
-    def set_selection(self, first: int, last: int) -> None:
-        first, last = sorted((self._clamp(first), self._clamp(last)))
-        self.selection = (first, last)
-        self._draw_selection()
-        self.on_select()
+    @property
+    def _dragging(self) -> bool:
+        return False
+
+    def _press(self, event) -> None: ...
+
+    def _drag(self, event) -> None: ...
+
+    def _release(self, event) -> None: ...
+
+    def _hover(self, event) -> None: ...
 
     def set_playhead(self, frame: int | None) -> None:
         self.playhead = frame
@@ -159,18 +174,6 @@ class WaveView(_Scaled):
             if not self.start <= frame <= self.start + self.width * self.frames_per_pixel:
                 self._move_to(frame)
         self._draw_playhead()
-
-    @property
-    def frames(self) -> int:
-        return wave.length(self.timeline)
-
-    @property
-    def width(self) -> int:
-        return max(1, self.canvas.winfo_width())
-
-    @property
-    def _dragging(self) -> bool:
-        return self._anchor is not None
 
     # View ---------------------------------------------------------------------
 
@@ -181,10 +184,10 @@ class WaveView(_Scaled):
 
     def zoom(self, factor: float, x: float | None = None) -> None:
         """Zoom around a pixel, the cursor in view, or the middle of the view."""
-        if self.pcm is None:
+        if not self.frames:
             return
         if x is None:
-            x = self._x(self.selection[0])
+            x = self._x(self.cursor_frame)
             if not 0 <= x <= self.width:
                 x = self.width / 2
         frame = self.start + x * self.frames_per_pixel
@@ -192,13 +195,6 @@ class WaveView(_Scaled):
         self.frames_per_pixel = max(self.CLOSEST, min(widest, self.frames_per_pixel / factor))
         self._fitted = self.frames_per_pixel >= widest
         self._move_to(frame - x * self.frames_per_pixel)
-
-    def zoom_to_selection(self) -> None:
-        first, last = self.selection
-        if last > first:
-            self._fitted = False
-            self.frames_per_pixel = max(self.CLOSEST, (last - first) * 1.1 / self.width)
-            self._move_to(first - (last - first) * .05)
 
     def _move_to(self, start: float) -> None:
         self.start = max(0.0, min(start, self.frames - self.width * self.frames_per_pixel))
@@ -225,8 +221,6 @@ class WaveView(_Scaled):
         else:
             self._move_to(self.start)
 
-    # Selection ----------------------------------------------------------------
-
     def _x(self, frame: float) -> float:
         return (frame - self.start) / self.frames_per_pixel
 
@@ -235,6 +229,96 @@ class WaveView(_Scaled):
 
     def _frame(self, x: float) -> int:
         return self._clamp(self.start + x * self.frames_per_pixel)
+
+    def _draw_ruler(self, end: float) -> None:
+        rate, height, text = self.rate, self.px(24), self.text_font(11)
+        step = next((s for s in _STEPS if s * rate / self.frames_per_pixel >= self.px(84)), _STEPS[-1])
+        digits = 0 if step >= 1 else 1 if step >= .1 else 2 if step >= .01 else 3
+        self.canvas.create_rectangle(0, 0, self.width, height, fill=BACKGROUND, width=0)
+        index = int(self.start / rate / step)
+        while index * step * rate <= min(end, self.frames):
+            x = self._x(index * step * rate)
+            if x >= -1:
+                self.canvas.create_line(x, height * .55, x, height, fill=MUTED)
+                self.canvas.create_text(x + self.px(4), height / 2, anchor="w", fill=MUTED, font=text,
+                                        text=format_position(index * step, digits))
+            index += 1
+
+    def _draw_playhead(self) -> None:
+        if not self.canvas.find_withtag("playhead"):
+            return
+        x = -10 if self.playhead is None else self._x(self.playhead)
+        self.canvas.coords("playhead", x, 0, x, self.canvas.winfo_height())
+
+
+class WaveView(TimeView):
+    """Waveform with a time ruler, selection, zoom and playhead, in source frames."""
+
+    def __init__(self, parent, *, on_select: Callable[[], None]) -> None:
+        super().__init__(parent)
+        self.on_select = on_select
+        self.pcm: wave.PcmFile | None = None
+        self.peaks: wave.Peaks | None = None
+        self.timeline: wave.Timeline = ()
+        self.category: str | None = None
+        self.selection = (0, 0)
+        self._message = ""
+        self._anchor: int | None = None
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.canvas.grid(row=0, column=0, sticky="nsew", padx=6, pady=(6, 0))
+        self.scrollbar.grid(row=1, column=0, sticky="ew", padx=6, pady=(0, 4))
+        self.canvas.bind("<Double-Button-1>", self._select_piece)
+
+    # Contents -----------------------------------------------------------------
+
+    def show(self, pcm: wave.PcmFile, peaks: wave.Peaks, timeline: wave.Timeline, category: str | None) -> None:
+        self.pcm, self.peaks, self.timeline, self.category = pcm, peaks, timeline, category
+        self.selection, self.playhead, self._message = (0, 0), None, ""
+        self.fit()
+
+    def clear(self, message: str = "") -> None:
+        self.pcm = self.peaks = self.playhead = None
+        self.timeline, self.selection, self._message = (), (0, 0), message
+        self.redraw_soon()
+
+    def set_timeline(self, timeline: wave.Timeline, selection: tuple[int, int]) -> None:
+        self.timeline, self.selection, self.playhead = timeline, selection, None
+        if self._fitted:
+            self.fit()
+        else:
+            self._move_to(self.start)
+
+    def set_selection(self, first: int, last: int) -> None:
+        first, last = sorted((self._clamp(first), self._clamp(last)))
+        self.selection = (first, last)
+        self._draw_selection()
+        self.on_select()
+
+    @property
+    def frames(self) -> int:
+        return wave.length(self.timeline)
+
+    @property
+    def rate(self) -> int:
+        return self.pcm.rate
+
+    @property
+    def cursor_frame(self) -> int:
+        return self.selection[0]
+
+    @property
+    def _dragging(self) -> bool:
+        return self._anchor is not None
+
+    def zoom_to_selection(self) -> None:
+        first, last = self.selection
+        if last > first:
+            self._fitted = False
+            self.frames_per_pixel = max(self.CLOSEST, (last - first) * 1.1 / self.width)
+            self._move_to(first - (last - first) * .05)
+
+    # Selection ----------------------------------------------------------------
 
     def _edge_at(self, x: float) -> int | None:
         """The index of the selection edge under the pointer, if there is one."""
@@ -330,20 +414,6 @@ class WaveView(_Scaled):
         self._draw_selection()
         self._draw_playhead()
 
-    def _draw_ruler(self, end: float) -> None:
-        rate, height, text = self.pcm.rate, self.px(24), self.text_font(11)
-        step = next((s for s in _STEPS if s * rate / self.frames_per_pixel >= self.px(84)), _STEPS[-1])
-        digits = 0 if step >= 1 else 1 if step >= .1 else 2 if step >= .01 else 3
-        self.canvas.create_rectangle(0, 0, self.width, height, fill=BACKGROUND, width=0)
-        index = int(self.start / rate / step)
-        while index * step * rate <= min(end, self.frames):
-            x = self._x(index * step * rate)
-            if x >= -1:
-                self.canvas.create_line(x, height * .55, x, height, fill=MUTED)
-                self.canvas.create_text(x + self.px(4), height / 2, anchor="w", fill=MUTED, font=text,
-                                        text=format_position(index * step, digits))
-            index += 1
-
     def _draw_selection(self) -> None:
         if self.pcm is None or not self.canvas.find_withtag("cursor"):
             return
@@ -351,12 +421,6 @@ class WaveView(_Scaled):
         height = self.canvas.winfo_height()
         self.canvas.coords("selection", first, self.px(24), last, height)
         self.canvas.coords("cursor", first, self.px(24), first, height)
-
-    def _draw_playhead(self) -> None:
-        if not self.canvas.find_withtag("playhead"):
-            return
-        x = -10 if self.playhead is None else self._x(self.playhead)
-        self.canvas.coords("playhead", x, 0, x, self.canvas.winfo_height())
 
 
 @dataclass(frozen=True)
@@ -416,10 +480,7 @@ class CueTable(_Scaled):
 
     def _scrolled(self, first: str, last: str) -> None:
         self.scrollbar.set(first, last)
-        if float(first) <= 0 and float(last) >= 1:
-            self.scrollbar.grid_remove()
-        else:
-            self.scrollbar.grid()
+        self.show_bar(self.scrollbar, float(first) > 0 or float(last) < 1)
 
     def _reveal(self, top: float, bottom: float) -> None:
         total = max(1, self._lines[-1][1])
@@ -505,6 +566,7 @@ class CueTable(_Scaled):
             y = bottom
         canvas.configure(scrollregion=(0, 0, width, max(1, y)))
         canvas.yview_moveto(position)
+        self._scrolled(*canvas.yview())  # Tk reports nothing when only the page was hidden.
 
     def _draw_header(self, cells) -> None:
         self.header.delete("all")

@@ -1,6 +1,6 @@
-# SCENE App v1.1
+# SCENE App v1.2
 
-A Windows 10/11 x64 application for preparing show audio and video and running it on stage. Version 1.1 plays **SFX over the BGM**, lets you arrange cues in **script order** and list one more than once, and can fill that order from the **comments of a Word script**.
+A Windows 10/11 x64 application for preparing show audio and video and running it on stage. Version 1.2 **repeats a cue** without a gap when a scene runs longer than its music, and can **skip the silence** around a cue while leaving the file alone. Edit mode gains **pitch and speed, equalizer, noise reduction and echo**, and can **mix several recordings as tracks**.
 
 Run `sceneapp-{version}-windows-x64-setup.exe`, or extract all of `scene-app.zip` to a writable folder and run `sceneapp.exe`. Keep `vendor/ffmpeg/` and `vendor/fluidsynth/` beside the app. The distribution includes Python, Deno, FluidSynth, the compressed FluidR3 GM SoundFont, fonts and viewer libraries. Web panels require **Microsoft Edge WebView2 Runtime**. If it is missing, follow the application's guidance to the [official Microsoft download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section).
 
@@ -26,6 +26,10 @@ Select the show's sound folder. Audio in subfolders is included; video is not li
 
 **Cut editor.** Choose a file to see its waveform, then drag over it or type start and end times. Delete the selection, keep only the selection, silence it, or fade it in or out. Space plays or stops, Delete removes, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+wheel zooms. Nothing is written until you save, either replacing the original or under another name.
 
+You can also copy, cut and paste (Ctrl+C / X / V, also between cues), repeat a part to lengthen a short BGM, insert silence, trim silent ends, and crossfade the dashed joins with **Smooth joins**. Effects apply to the selection, or to the whole cue if nothing is selected; use **Preview** before **Apply**. They are volume (dB, with peak limiting), a three-band equalizer, independent pitch (semitones) and speed (%), noise reduction, and echo (room, hall, cave, echo, PA speaker). Noise reduction learns from the quietest half second, so it needs a part that holds only noise. However many effects you apply, MP3 encoding happens once, on saving.
+
+**Mix tracks.** Double-click cues to stack them as tracks, or add the cue being cut or another file, including a video's sound. Drag a clip to move it in time or to another track; it snaps to other clips and the cursor. Drag its ends to change its length. Split (S), duplicate (Ctrl+D) and delete clips, set fades per clip, and volume (0–200%), mute and solo per track. **Save as new MP3** mixes what is audible and leaves the recordings unchanged. A mix lasts until the app closes, so save the result.
+
 **Loudness matching.** Files are measured in EBU R128 loudness (LUFS) and matched **within BGM and within SFX**. The automatic target is the median of each group, or type your own. The table shows each waveform now and after matching. Untagged files are left out and files already at the target are not converted again. Peaks are limited when a file is raised a lot; one that still cannot reach the target is marked. A converted file's amplification returns to 100%, while volume and fade settings are kept. If any file fails or you cancel, the whole group is restored; a finished match can also be undone.
 
 Results are MP3 with the same **libmp3lame VBR 2** settings as Preparation mode, so a WAV file becomes `.mp3`; script cues that name the old file find the new one. Replaced originals are kept in `.scene-originals` in the same folder. The app never clears that folder.
@@ -39,6 +43,10 @@ Stage mode opens a maximized window. The left half loads audio and video from th
 **From comments.** If the script carries Google Docs comments such as `BGM 1` or `SFX thunder`, download it as Microsoft Word (.docx) and choose **Script order → From comments**. The open DOCX script, or one you pick, is searched for cue numbers and names, and cues are listed in the order of the sentences they are attached to. Ambiguous or unknown cues wait for your choice, comments that stop a cue are left unticked, and nothing changes until you apply the result. The script is not modified.
 
 **SFX over BGM.** Cues tagged **SFX** play without stopping the BGM and can overlap each other; pressing play again restarts one. The SFX strip at the bottom sets their volume and stops them all. The current-track area, and script cues without a target, control the BGM. BGM, untagged cues and video still play one at a time.
+
+**Repeat.** Press **Loop** on a row, or **Repeat cue** below, to play a cue until you stop it. The choice is saved per cue and also works for SFX. Turned on during playback, it continues after the current pass; turned off, the current pass is the last. Passes follow without a gap from a temporary ten-minute copy (about 100 MB), removed when the app closes. Once every ten minutes, or for cues longer than that, returning to the start can pause for about 0.1 s.
+
+**Skipping silence.** An app setting makes every cue start where its sound starts, and **Cue settings → Silence at both ends** overrides it per cue. Files are not changed. Positions, including those of seek cues, then count from the new start. Video is not affected.
 
 Default fades are three seconds, 0→100% in and 100→0% out. Global settings define normal volume and fade duration/start/end levels. Right-click a file or use its settings button for overrides; restore global defaults to remove overrides. `.scene-audio.json` in the writable media folder stores them. Application volume does not change the system mixer.
 
@@ -68,13 +76,13 @@ Global configuration is `%APPDATA%\SCENE App\settings.json`; imported Google scr
 
 Preparation mode can check GitHub's latest stable release on startup; disable this in settings if desired. The header offers check, download and an explicit close-and-install step. Update installation is blocked in stage mode. Downloads can be cancelled and installation never begins merely from a release check.
 
-The updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v1.1` and upload the matching Inno installer manually. The official release location, declared size and available SHA-256 are checked.
+The updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v1.2` and upload the matching Inno installer manually. The official release location, declared size and available SHA-256 are checked.
 
 `installer/sceneapp.iss` is based on the supplied v0.3 script and preserves AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, lzma2/ultra64 maximum compression, solid compression and separate LZMA process/thread settings.
 
 ## Build and sources
 
-Use Windows x64, Python 3.15.3 and pinned `requirements-build.txt`/`requirements-lock.txt`. See the main README for setup. `build.ps1` builds the EXE, portable ZIP and `dist/SCENE-App-v1.1-source.zip`. `build.ps1 -BuildInstaller` also compiles `dist/sceneapp-1.1-windows-x64-setup.exe` using Inno Setup 7 or newer. Use `-InnoCompiler` to supply an explicit compiler path. `-IncludeDependencySources` adds `third-party-python-sources-v1.1.zip`, `third-party-midi-sources-v1.1.zip` and FFmpeg's `tas-ffmpeg-9.0.2-corresponding-source.tar.xz` (about 377 MB). Artifacts have SHA-256 files.
+Use Windows x64, Python 3.15.3 and pinned `requirements-build.txt`/`requirements-lock.txt`. See the main README for setup. `build.ps1` builds the EXE, portable ZIP and `dist/SCENE-App-v1.2-source.zip`. `build.ps1 -BuildInstaller` also compiles `dist/sceneapp-1.2-windows-x64-setup.exe` using Inno Setup 7 or newer. Use `-InnoCompiler` to supply an explicit compiler path. `-IncludeDependencySources` adds `third-party-python-sources-v1.2.zip`, `third-party-midi-sources-v1.2.zip` and FFmpeg's `tas-ffmpeg-9.0.2-corresponding-source.tar.xz` (about 377 MB). Artifacts have SHA-256 files.
 
 Run `python -m unittest discover -s tests -v` and `python tools/verify_releases.py` in the build environment. Publish corresponding project, dependency and native-component sources beside the release.
 

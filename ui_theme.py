@@ -12,7 +12,7 @@ import customtkinter as ctk
 from ui_translations import tr
 
 
-VERSION = "1.1"
+VERSION = "1.2"
 FONT_FAMILY = "NanumGothic"
 BACKGROUND = "#f3f6fa"
 TEXT = "#17253d"
@@ -118,9 +118,11 @@ def font_report(root) -> dict:
 
 
 def button(master, *, accent: bool = False, compact: bool = False, **kwargs) -> ctk.CTkButton:
+    face = font(12 if compact else 13, "bold" if accent else "normal")
+    # A button inside a hidden page can keep its first width, so ask for the whole text at once.
+    width = max(kwargs.pop("width", 84 if compact else 100), face.measure(kwargs.get("text", "")) + 14)
     widget = ctk.CTkButton(
-        master, height=kwargs.pop("height", 28 if compact else 36), width=kwargs.pop("width", 84 if compact else 100),
-        font=font(12 if compact else 13, "bold" if accent else "normal"),
+        master, height=kwargs.pop("height", 28 if compact else 36), width=width, font=face,
         fg_color=ACCENT if accent else "#e3eaf5",
         hover_color="#1d4ed8" if accent else "#d4deed",
         text_color="white" if accent else TEXT,

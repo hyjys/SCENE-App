@@ -1,6 +1,6 @@
 # FFmpeg binary, corresponding source and build instructions
 
-SCENE App v1.1 includes the unmodified **TAS-FFMPEG win64 shared** build of
+SCENE App v1.2 includes the unmodified **TAS-FFMPEG win64 shared** build of
 FFmpeg 9.0.2, release `v9.0.2-1`. It is built with `--enable-gpl` and without
 `--enable-nonfree`.
 

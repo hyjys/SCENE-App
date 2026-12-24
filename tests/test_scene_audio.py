@@ -1,5 +1,6 @@
 """Stage audio cue selection and live transport safety without a sound device."""
 
+from array import array
 from pathlib import Path
 import gc
 import hashlib
@@ -17,7 +18,7 @@ import customtkinter as ctk
 
 from backend import AppError
 import scene_cache
-from scene_audio import AudioPreparation, AudioTransport, MciPlayer, StageAudioFrame, TrackSettings, cue_number, cue_sort_key, format_time, list_media
+from scene_audio import AudioPreparation, AudioTransport, MciPlayer, Rendition, StageAudioFrame, TrackSettings, cue_number, cue_sort_key, format_time, list_media, loop_passes
 from ui_theme import prepare_ui
 from support import FFMPEG
 
@@ -51,8 +52,16 @@ class Scheduler:
         self.time = end
 
 
+def scheduler_sleep(scheduler):
+    def sleep(seconds):
+        scheduler.time += seconds
+    return sleep
+
+
 class FakePlayer:
     duration = 120
+    passes = 1
+    loop = False
 
     def __init__(self):
         self.path = None
@@ -268,6 +277,99 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.player.volume, 60)
         self.assertEqual(self.transport.state, "playing")
 
+    def looping_player(self, passes=1):
+        """A player whose position follows the scheduler's clock."""
+        scheduler, clock = self.scheduler, lambda: self.scheduler.time
+
+        class Player(FakePlayer):
+            duration, started, made = 10, 0, []
+
+            def __init__(self):
+                super().__init__()
+                Player.made.append(self)
+
+            def play(self):
+                if self.state != "playing":
+                    self.started = clock() - self.point
+                super().play()
+
+            def seek(self, seconds, playing=False):
+                super().seek(seconds, playing)
+                self.started = clock() - seconds
+
+            def position(self):
+                elapsed = clock() - self.started
+                if self.state != "playing":
+                    return self.point
+                return elapsed % self.duration if self.loop or self.passes > 1 else min(self.duration, elapsed)
+
+            def mode(self):
+                ended = self.state == "playing" and not self.loop and self.passes == 1 and clock() - self.started >= self.duration
+                return "stopped" if ended else self.state
+
+        player = Player()
+        player.passes = passes
+        self.sleep = patch("scene_audio.time.sleep", side_effect=scheduler_sleep(scheduler))
+        self.sleep.start()
+        self.addCleanup(self.sleep.stop)
+        self.transport.player = player
+        return player
+
+    def test_turning_a_loop_off_finishes_the_pass_without_touching_the_sound(self):
+        player = self.looping_player(passes=60)
+        self.transport.play(self.path, 80, loop=True)
+        self.scheduler.advance(34)
+        self.assertEqual((self.transport.state, self.scheduler.pending), ("playing", {}))
+        self.transport.set_loop(False)
+        self.scheduler.advance(5.9)
+        self.assertEqual(self.transport.state, "playing")
+        self.scheduler.advance(.2)
+        self.assertEqual((self.transport.state, player.state), ("stopped", "stopped"))
+        self.assertFalse(self.scheduler.pending)
+
+    def test_a_loop_turned_back_on_is_not_stopped_at_the_end_of_the_pass(self):
+        self.looping_player(passes=60)
+        self.transport.play(self.path, loop=True)
+        self.scheduler.advance(3)
+        self.transport.set_loop(False)
+        self.scheduler.advance(3)
+        self.transport.set_loop(True)
+        self.scheduler.advance(50)
+        self.assertEqual(self.transport.state, "playing")
+
+    def test_looping_a_cue_already_sounding_continues_on_the_seamless_copy(self):
+        first = self.looping_player()
+        self.transport.play(self.path, 100, loop=False)
+        self.scheduler.advance(4)
+        self.transport.set_loop(True)
+        self.assertTrue(self.transport.needs_seamless_copy)
+        self.transport.hand_over(Path("copy.wav"))
+        self.transport.hand_over(Path("copy.wav"))  # A second request changes nothing.
+        self.transport.set_volume(35)
+        self.scheduler.advance(5.9)
+        self.assertIs(self.transport.player, first)
+        self.scheduler.advance(.2)
+        second = self.transport.player
+        self.assertIsNot(second, first)
+        self.assertEqual((first.path, second.opened_path, second.volume, second.loop), (None, Path("copy.wav"), 35, True))
+        self.assertAlmostEqual(second.position(), .1, delta=.02)
+        self.assertEqual(len(type(first).made), 2)
+        self.assertFalse(self.scheduler.pending)
+
+    def test_stopping_or_unlooping_releases_the_waiting_copy(self):
+        for finish in (self.transport_stop, lambda: self.transport.set_loop(False), self.transport.close):
+            first = self.looping_player()
+            self.transport.play(self.path, loop=True)
+            self.transport.hand_over(Path("copy.wav"))
+            standby = type(first).made[-1]
+            self.assertEqual(standby.path, self.path)
+            finish()
+            self.assertIsNone(standby.path)
+            self.transport.close()
+
+    def transport_stop(self):
+        self.transport.stop()
+
     def test_close_and_pause_cancel_fades(self):
         self.transport.play(self.path)
         self.transport.fade(0, 100, 3)
@@ -444,7 +546,7 @@ class EffectTests(FrameCueTests):
         self.assertEqual(set(self.frame._pending_effects), {self.door})
         self.frame._preparation.cached.side_effect = lambda path, amplification=100: path
         for path in (self.door, self.first, self.thunder):
-            self.frame._preparation.events.put((path, 100, path, ""))
+            self.frame._preparation.events.put((path, Rendition(), path, ""))
         self.frame._drain_preparation()
         self.assertEqual((self.player.state, self.players[0].state, len(self.players)), ("playing", "playing", 1))
 
@@ -604,6 +706,41 @@ class FolderFrameTests(unittest.TestCase):
         self.assertEqual(self.frame._resolve_target("오프닝\\bgm1_same.wav"), opening)
         self.assertEqual(self.frame._resolve_target("오프닝/bgm1_same"), opening)
         self.assertEqual(self.frame._resolve_target("./bgm1_same.wav"), main)
+
+    def test_loop_is_remembered_beside_other_settings_and_shown_in_both_lists(self):
+        path, video = self.make_file("bgm1_a.wav"), self.make_file("bgm2_b.mp4")
+        self.frame.load_folder(self.folder)
+        self.frame.show_order(True)
+        self.assertNotIn(video, self.frame._loop_buttons)
+        self.assertEqual(len(self.frame._loop_buttons[path]), 2)
+        saved = lambda: json.loads((self.folder / ".scene-audio.json").read_text(encoding="utf-8"))
+        colors = lambda: {control.cget("fg_color") for control in self.frame._loop_buttons[path]}
+        off = colors()
+        self.frame._toggle_loop(path)
+        self.assertEqual(saved(), {path.name: {"loop": True}})
+        self.assertEqual(len(colors()), 1)
+        self.assertNotEqual(colors(), off)
+        self.frame._save_track_settings(path, {"default_volume": 30})
+        self.assertTrue(saved()[path.name]["loop"])
+        self.frame._save_track_settings(path, None)  # Volume defaults are a separate choice.
+        self.assertEqual(saved(), {path.name: {"loop": True}})
+        self.frame._run("play", path)
+        self.assertTrue(self.frame.transport.loop)
+        self.frame._toggle_current_loop()  # Applies to the cue that is sounding.
+        self.assertFalse(self.frame.transport.loop)
+        self.assertEqual((saved(), colors(), self.frame.transport.state), ({}, off, "playing"))
+
+    def test_silence_skipping_follows_the_app_until_a_cue_has_its_own_choice(self):
+        first, second = self.make_file("bgm1_a.mp3"), self.make_file("bgm2_b.mp3")
+        self.frame.load_folder(self.folder)
+        self.frame._save_track_settings(first, {"default_volume": 40})
+        self.frame._save_track_settings(second, {"skip_silence": False})
+        self.frame._preparation.request.reset_mock()
+        self.frame.update_settings({"skip_silence": True})
+        self.assertEqual([self.frame._rendition(path).skip_silence for path in (first, second)], [True, False])
+        self.assertEqual([call.args[1].skip_silence for call in self.frame._preparation.request.call_args_list], [True, False])
+        self.frame._save_track_settings(second, None)
+        self.assertTrue(self.frame.track_settings(second).skip_silence)
 
     def test_same_named_tracks_retain_and_save_their_own_directory_settings(self):
         main = self.make_file("bgm1_same.wav")
@@ -860,8 +997,8 @@ class PreparationTests(unittest.TestCase):
             cache_directory = preparation._directory
             try:
                 preparation.request(source_mp3, urgent=True)
-                path, amplification, decoded, error = preparation.events.get(timeout=5)
-                self.assertEqual(amplification, 100)
+                path, rendition, decoded, error = preparation.events.get(timeout=5)
+                self.assertEqual(rendition, Rendition())
                 self.assertEqual(path, source_mp3.resolve())
                 self.assertEqual(error, "")
                 self.assertEqual(preparation.cached(source_mp3), decoded)
@@ -874,6 +1011,37 @@ class PreparationTests(unittest.TestCase):
                 preparation.close()
                 preparation._worker.join(timeout=3)
             self.assertFalse(cache_directory.exists())
+
+    def test_skipping_silence_and_looping_prepare_exact_pcm(self):
+        with tempfile.TemporaryDirectory(prefix="scene-audio-test-") as directory:
+            source = Path(directory) / "bgm1_짧은 음악.wav"
+            sound = array("h", [value for frame in range(44100) for value in (5000 + frame % 100, -5000)])
+            with wave.open(str(source), "wb") as output:
+                output.setnchannels(2)
+                output.setsampwidth(2)
+                output.setframerate(44100)
+                output.writeframes(bytes(44100 * 4) + sound.tobytes() + bytes(22050 * 4))
+            preparation = AudioPreparation()
+            try:
+                margin = 220
+                trimmed = bytes(margin * 4) + sound.tobytes() + bytes(margin * 4)
+                for rendition in (Rendition(skip_silence=True), Rendition(skip_silence=True, loop=True)):
+                    preparation.request(source, rendition)
+                    _path, _rendition, prepared, error = preparation.events.get(timeout=20)
+                    self.assertEqual(error, "")
+                    passes = loop_passes(prepared)
+                    with wave.open(str(prepared), "rb") as pcm:
+                        self.assertEqual(pcm.getnframes(), passes * len(trimmed) // 4)
+                        self.assertEqual(pcm.readframes(len(trimmed) // 4), trimmed)
+                        if rendition.loop:  # The next pass follows without a single frame between.
+                            self.assertGreaterEqual(pcm.getnframes(), 600 * 44100)
+                            self.assertEqual(pcm.readframes(len(trimmed) // 4), trimmed)
+                    self.assertEqual(rendition.loop, passes > 1)
+                self.assertEqual(preparation.cached(source), source.resolve())
+            finally:
+                preparation.close()
+                preparation._worker.join(timeout=5)
+            self.assertFalse(preparation._directory.exists())
 
 
 if __name__ == "__main__":

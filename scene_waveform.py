@@ -3,12 +3,13 @@
 A cue is decoded once to 16-bit PCM. An edit is a tuple of ``Segment`` objects
 that point into that PCM, so cutting never copies audio, undo is keeping the
 previous tuple, and saving encodes to MP3 exactly once from the decoded source.
+Effects and pasted parts add their own ``Source`` in the same rate and channels.
 """
 
 from __future__ import annotations
 
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import sqrt, sumprod
 import mmap
 from pathlib import Path
@@ -23,15 +24,24 @@ from i18n import tr
 BIN_FRAMES = 256
 _RENDER_FRAMES = 8192
 FULL_SCALE = 32768
+# Anything quieter is inaudible in a hall: -55 dBFS.
+SILENCE_LEVEL = 58
 
 
 @dataclass(frozen=True)
 class Segment:
-    """Source frames ``start:end``. Each fade is a linear gain ramp across them."""
+    """Source frames ``start:end``. Each fade is a linear gain ramp across them.
+
+    ``source`` is None for the recording being edited. ``before`` and ``after``
+    name the places that a processed part was made to continue seamlessly.
+    """
     start: int
     end: int
     silent: bool = False
     fades: tuple[tuple[float, float], ...] = ()
+    source: Source | None = None
+    before: tuple | None = None
+    after: tuple | None = None
 
     @property
     def frames(self) -> int:
@@ -41,7 +51,15 @@ class Segment:
         """Keep frames ``first:last`` of this segment with the same loudness curve."""
         a, b = first / self.frames, last / self.frames
         fades = tuple((g0 + (g1 - g0) * a, g0 + (g1 - g0) * b) for g0, g1 in self.fades)
-        return Segment(self.start + first, self.start + last, self.silent, fades)
+        return replace(self, start=self.start + first, end=self.start + last, fades=fades,
+                       before=self.before if first == 0 else None, after=self.after if last == self.frames else None)
+
+    @property
+    def edges(self) -> tuple[tuple, tuple]:
+        """What this part continues, and what would continue it."""
+        if self.silent:
+            return ("silence",), ("silence",)
+        return self.before or (self.source, self.start), self.after or (self.source, self.end)
 
     def gain(self, position: float) -> float:
         value = 1.0
@@ -82,7 +100,7 @@ def fade(timeline: Timeline, start: int, end: int, begin: float, finish: float) 
         g0 = begin + (finish - begin) * offset / total
         offset += segment.frames
         g1 = begin + (finish - begin) * offset / total
-        faded.append(Segment(segment.start, segment.end, segment.silent, segment.fades + ((g0, g1),)))
+        faded.append(replace(segment, fades=segment.fades + ((g0, g1),)))
     return crop(timeline, 0, start) + tuple(faded) + crop(timeline, end, length(timeline))
 
 
@@ -91,9 +109,18 @@ def joins(timeline: Timeline) -> list[int]:
     result, offset = [], 0
     for previous, following in zip(timeline, timeline[1:]):
         offset += previous.frames
-        if previous.silent != following.silent or (not previous.silent and previous.end != following.start):
+        if previous.edges[1] != following.edges[0]:
             result.append(offset)
     return result
+
+
+def insert(timeline: Timeline, position: int, added: Timeline) -> Timeline:
+    return crop(timeline, 0, position) + added + crop(timeline, position, length(timeline))
+
+
+def repeat(timeline: Timeline, start: int, end: int, times: int) -> Timeline:
+    """Play ``start:end`` ``times`` times in all."""
+    return insert(timeline, end, crop(timeline, start, end) * (times - 1))
 
 
 class PcmFile:
@@ -114,6 +141,7 @@ class PcmFile:
             self._bytes = self._raw[offset:offset + size]
             self.samples = self._bytes.cast("h")
             self.frames = len(self.samples) // self.channels
+            self.offset = offset
         except (OSError, ValueError, struct.error) as exc:
             self.close()
             raise AppError(tr("음원을 읽을 수 없습니다.\n{path}\n{error}", path=self.path, error=exc)) from exc
@@ -164,6 +192,33 @@ class Peaks:
     power: tuple[array, ...]
 
 
+@dataclass(eq=False)
+class Source:
+    """Decoded audio in this session's cache, with its overview."""
+    pcm: PcmFile
+    peaks: Peaks
+
+    @classmethod
+    def open(cls, path: Path, runner: ProcessRunner) -> Source:
+        """Take over a cache file; it is removed when it cannot be used."""
+        pcm = None
+        try:
+            pcm = PcmFile(path)
+            return cls(pcm, build_peaks(pcm, runner))
+        except BaseException:
+            if pcm is not None:
+                pcm.close()
+            Path(path).unlink(missing_ok=True)
+            raise
+
+    def close(self) -> None:
+        self.pcm.close()
+        try:
+            self.pcm.path.unlink(missing_ok=True)
+        except OSError:
+            pass  # Removed with the session folder.
+
+
 def build_peaks(pcm: PcmFile, runner: ProcessRunner) -> Peaks:
     channels = pcm.channels
     low = tuple(array("h") for _ in range(channels))
@@ -182,11 +237,13 @@ def build_peaks(pcm: PcmFile, runner: ProcessRunner) -> Peaks:
     return Peaks(low, high, power)
 
 
-def decode(source: Path, destination: Path, runner: ProcessRunner) -> None:
-    """Decode the first audio stream at its own rate, as mono or stereo."""
+def decode(source: Path, destination: Path, runner: ProcessRunner, *, rate: int = 0, channels: int = 0) -> None:
+    """Decode the first audio stream, at its own rate as mono or stereo unless told otherwise."""
+    layouts = {0: "mono|stereo", 1: "mono", 2: "stereo"}[channels]
+    chosen = ["-ar", str(rate)] if rate else []
     runner.run([str(backend._executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-i", str(source), "-map", "0:a:0", "-vn", "-af", "aformat=channel_layouts=mono|stereo",
-                "-c:a", "pcm_s16le", str(destination)])
+                "-i", str(source), "-map", "0:a:0", "-vn", "-af", f"aformat=channel_layouts={layouts}",
+                *chosen, "-c:a", "pcm_s16le", str(destination)])
 
 
 def _pieces(timeline: Timeline, start: int, end: int) -> Iterator[tuple[Segment, int, int]]:
@@ -198,6 +255,22 @@ def _pieces(timeline: Timeline, start: int, end: int) -> Iterator[tuple[Segment,
         offset += segment.frames
         if offset >= end:
             return
+
+
+def read(pcm: PcmFile, timeline: Timeline, start: int, end: int) -> array:
+    """Interleaved samples of ``start:end`` as they will sound."""
+    result = array("h")
+    for segment, first, last in _pieces(timeline, start, end):
+        if segment.silent:
+            result.frombytes(bytes((last - first) * pcm.channels * 2))
+            continue
+        samples = (segment.source.pcm if segment.source else pcm).samples
+        block = samples[(segment.start + first) * pcm.channels:(segment.start + last) * pcm.channels]
+        if segment.fades:
+            result.extend(int(value * segment.gain(first + index // pcm.channels)) for index, value in enumerate(block.tolist()))
+        else:
+            result.frombytes(block.tobytes())
+    return result
 
 
 def outline(pcm: PcmFile, peaks: Peaks, timeline: Timeline, start: float, frames_per_pixel: float,
@@ -235,14 +308,15 @@ def outline(pcm: PcmFile, peaks: Peaks, timeline: Timeline, start: float, frames
                 if segment.silent:
                     low = high = power = 0.0
                 else:
+                    origin_pcm, origin_peaks = (segment.source.pcm, segment.source.peaks) if segment.source else (pcm, peaks)
                     source, stop = segment.start + a, segment.start + b
                     if stop - source >= BIN_FRAMES:
                         bins = slice(source // BIN_FRAMES, (stop - 1) // BIN_FRAMES + 1)
-                        low, high = min(peaks.low[channel][bins]), max(peaks.high[channel][bins])
-                        values = peaks.power[channel][bins]
+                        low, high = min(origin_peaks.low[channel][bins]), max(origin_peaks.high[channel][bins])
+                        values = origin_peaks.power[channel][bins]
                         power = sum(values) / len(values)
                     else:
-                        values = pcm.samples[source * channels + channel:stop * channels:channels].tolist()
+                        values = origin_pcm.samples[source * channels + channel:stop * channels:channels].tolist()
                         low, high = min(values), max(values)
                         power = sumprod(values, values) / len(values)
                     gain = segment.gain((a + b) / 2) if segment.fades else 1.0
@@ -267,17 +341,49 @@ def quiet_point(pcm: PcmFile, timeline: Timeline, position: int) -> int:
     start = max(1, position - reach)
     offset = start
     for segment, first, last in _pieces(timeline, start, min(total, position + reach)):
+        samples = (segment.source.pcm if segment.source else pcm).samples
         for frame in range(first, last):
             if segment.silent:
                 level = 0
             else:
                 index = (segment.start + frame) * pcm.channels
-                level = sum(abs(value) for value in pcm.samples[index:index + pcm.channels])
+                level = sum(abs(value) for value in samples[index:index + pcm.channels])
             score = (level, abs(offset - position))
             if best_level is None or score < best_level:
                 best, best_level = offset, score
             offset += 1
     return best
+
+
+def sounding_range(pcm: PcmFile, timeline: Timeline, level: int = SILENCE_LEVEL) -> tuple[int, int]:
+    """The part between leading and trailing silence, or everything if nothing sounds."""
+    channels, total = pcm.channels, length(timeline)
+
+    def edge(pieces, backwards: bool) -> int | None:
+        """Frames of silence before the first sound, searched from one end."""
+        passed = 0
+        for segment in pieces:
+            samples = (segment.source.pcm if segment.source else pcm).samples
+            for done in range(0, segment.frames, _RENDER_FRAMES):
+                size = min(_RENDER_FRAMES, segment.frames - done)
+                first = segment.frames - done - size if backwards else done
+                if not segment.silent:
+                    start = (segment.start + first) * channels
+                    block = samples[start:start + size * channels].tolist()
+                    if max(max(block), -min(block)) >= level:
+                        order = range(size - 1, -1, -1) if backwards else range(size)
+                        for count, frame in enumerate(order):
+                            height = max(abs(value) for value in block[frame * channels:(frame + 1) * channels])
+                            if height >= level and height * abs(segment.gain(first + frame)) >= level:
+                                return passed + count
+                passed += size
+        return None
+
+    lead = edge(timeline, False)
+    if lead is None:
+        return 0, total
+    margin = pcm.rate // 200  # 5 ms keeps the first attack and the last decay intact.
+    return max(0, lead - margin), min(total, total - edge(reversed(timeline), True) + margin)
 
 
 def write_wav(pcm: PcmFile, timeline: Timeline, destination: Path, runner: ProcessRunner | None = None) -> None:
@@ -298,7 +404,8 @@ def write_wav(pcm: PcmFile, timeline: Timeline, destination: Path, runner: Proce
                 if segment.silent:
                     stream.write(bytes((last - first) * width))
                     continue
-                block = pcm.samples[(segment.start + first) * channels:(segment.start + last) * channels]
+                samples = (segment.source.pcm if segment.source else pcm).samples
+                block = samples[(segment.start + first) * channels:(segment.start + last) * channels]
                 if not segment.fades:
                     stream.write(block)
                     continue

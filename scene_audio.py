@@ -7,10 +7,11 @@ required on Windows; a failed codec reports a useful error instead of skipping a
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 import ctypes
 import hashlib
+import math
 from pathlib import Path
 import queue
 import re
@@ -34,16 +35,39 @@ from scene_library import (AUDIO_EXTENSIONS, BGM, SFX, VIDEO_EXTENSIONS, TrackSe
                            write_track_entry)
 from scene_order import CueOrderList, OrderEntry
 from scene_settings import LABELS
-from ui_theme import (ACCENT, BACKGROUND, CATEGORY_TINTS, CategoryBadge, ask_category, button, font, label,
-                      short_path)
+import scene_waveform as wave
+from ui_theme import (ACCENT, BACKGROUND, CATEGORY_TINTS, TEXT, CategoryBadge, CheckBox, ask_category, button, font,
+                      label, short_path)
 
 
-__all__ = ["AudioPreparation", "AudioTransport", "MciPlayer", "StageAudioFrame", "TrackSettings",
+__all__ = ["AudioPreparation", "AudioTransport", "MciPlayer", "Rendition", "StageAudioFrame", "TrackSettings",
            "cue_number", "cue_sort_key", "format_time", "list_media"]
 
 
+@dataclass(frozen=True)
+class Rendition:
+    """How a source is prepared for playback; the source itself never changes."""
+    amplification: float = 100
+    skip_silence: bool = False
+    loop: bool = False
+
+
+LOOP_SECONDS = 600
+
+
+def loop_passes(path: Path | None) -> int:
+    """How many times a prepared copy holds its cue, which its name records."""
+    match = re.fullmatch(r"[0-9a-f]{64}\.([0-9]+)\.wav", path.name) if path is not None else None
+    return int(match[1]) if match else 1
+
+
 class MciPlayer:
-    """Small Unicode MCI digital-video transport (including MP3 and WAV audio)."""
+    """Small Unicode MCI digital-video transport (including MP3 and WAV audio).
+
+    MCI's own repeat pauses for about 0.1 s at each return to the start. A loop
+    therefore plays a copy that holds many passes in a row; positions and the
+    duration always describe one pass.
+    """
 
     def __init__(self) -> None:
         self.alias = "scene_" + uuid.uuid4().hex
@@ -51,6 +75,8 @@ class MciPlayer:
         # The file MCI really holds open: a source, or its prepared PCM copy.
         self.opened_path: Path | None = None
         self.duration = 0.0
+        self.passes = 1
+        self.loop = False
         self._winmm = None
         self.prepared_paths: dict[Path, Path] = {}
 
@@ -81,7 +107,8 @@ class MciPlayer:
         self.path, self.opened_path = path, playback_path
         try:
             self._send(f"set {self.alias} time format milliseconds")
-            self.duration = int(self._send(f"status {self.alias} length")) / 1000
+            self.passes = loop_passes(playback_path)
+            self.duration = int(self._send(f"status {self.alias} length")) / 1000 / self.passes
         except Exception:
             self.close()
             raise
@@ -92,7 +119,7 @@ class MciPlayer:
 
     def play(self, until: float | None = None) -> None:
         if self.path:
-            self._send(f"play {self.alias}" + ("" if until is None else f" to {int(until * 1000)}"))
+            self._send(f"play {self.alias}" + (f" to {int(until * 1000)}" if until is not None else " repeat" if self.loop else ""))
 
     def pause(self) -> None:
         if self.path:
@@ -115,7 +142,12 @@ class MciPlayer:
             self._send(f"setaudio {self.alias} volume to {round(max(0, min(100, percent)) * 10)}")
 
     def position(self) -> float:
-        return int(self._send(f"status {self.alias} position")) / 1000 if self.path else 0
+        if not self.path:
+            return 0
+        position = int(self._send(f"status {self.alias} position")) / 1000
+        if self.passes == 1:
+            return position
+        return self.duration if position >= self.duration * self.passes else position % self.duration
 
     def mode(self) -> str:
         return self._send(f"status {self.alias} mode") if self.path else "stopped"
@@ -130,6 +162,7 @@ class MciPlayer:
             finally:
                 self.path = self.opened_path = None
                 self.duration = 0
+                self.passes = 1
 
 
 class AudioPreparation:
@@ -140,26 +173,26 @@ class AudioPreparation:
     """
 
     def __init__(self) -> None:
-        self.events: queue.Queue[tuple[Path, float, Path | None, str]] = queue.Queue()
+        self.events: queue.Queue[tuple[Path, Rendition, Path | None, str]] = queue.Queue()
         self._jobs: queue.PriorityQueue = queue.PriorityQueue()
         self._counter = 0
         self._closed = threading.Event()
         self._lock = threading.Lock()
-        self._paths: dict[tuple[Path, float], Path] = {}
-        self._signatures: dict[tuple[Path, float], tuple[int, int]] = {}
-        self._queued: set[tuple[Path, float]] = set()
-        self._running: tuple[Path, float] | None = None
+        self._paths: dict[tuple[Path, Rendition], Path] = {}
+        self._signatures: dict[tuple[Path, Rendition], tuple[int, int]] = {}
+        self._queued: set[tuple[Path, Rendition]] = set()
+        self._running: tuple[Path, Rendition] | None = None
         self._process: subprocess.Popen | None = None
         self._directory = scene_cache.new_directory()
         self._worker = threading.Thread(target=self._run, name="scene-audio-cache", daemon=True)
         self._worker.start()
 
-    def cached(self, path: Path, amplification: float = 100) -> Path | None:
+    def cached(self, path: Path, rendition: Rendition = Rendition()) -> Path | None:
         path = path.resolve()
         # Unmodified PCM WAV already has an accurate native timeline and needs no copy.
-        if path.suffix.lower() == ".wav" and amplification == 100:
+        if path.suffix.lower() == ".wav" and rendition == Rendition():
             return path
-        key = (path, amplification)
+        key = (path, rendition)
         with self._lock:
             cached = self._paths.get(key)
             signature = self._signatures.get(key)
@@ -170,13 +203,13 @@ class AudioPreparation:
             unchanged = False
         return cached if cached and cached.is_file() and unchanged else None
 
-    def request(self, path: Path, *, urgent: bool = False, amplification: float = 100) -> None:
+    def request(self, path: Path, rendition: Rendition = Rendition(), *, urgent: bool = False) -> None:
         path = path.resolve()
-        cached = self.cached(path, amplification)
+        cached = self.cached(path, rendition)
         if cached:
-            self.events.put((path, amplification, cached, ""))
+            self.events.put((path, rendition, cached, ""))
             return
-        key = (path, amplification)
+        key = (path, rendition)
         with self._lock:
             if self._closed.is_set() or key == self._running:
                 return
@@ -216,8 +249,8 @@ class AudioPreparation:
                         continue  # Discarded, or already handled by an urgent request.
                     self._queued.discard(key)
                     self._running = key
-                path, amplification = key
-                if self.cached(path, amplification):
+                path, rendition = key
+                if self.cached(path, rendition):
                     with self._lock:
                         self._running = None
                     continue
@@ -227,15 +260,15 @@ class AudioPreparation:
                 try:
                     source = path.stat()
                     signature = (source.st_mtime_ns, source.st_size)
-                    identity = str(path) + repr(signature) + str(amplification)
+                    identity = str(path) + repr(signature) + repr(rendition)
                     output = self._directory / (hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".wav")
                     executable = ffmpeg_path()
                     if not executable.is_file():
                         raise AppError(tr("음원 준비에 필요한 ffmpeg.exe를 찾을 수 없습니다.\n{path}", path=executable))
                     command = [str(executable), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(path),
                                "-map", "0:a:0", "-vn"]
-                    if amplification != 100:
-                        command.extend(["-af", f"volume={amplification / 100:g}"])
+                    if rendition.amplification != 100:
+                        command.extend(["-af", f"volume={rendition.amplification / 100:g}"])
                     command.extend(["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", str(output)])
                     # A temporary diagnostic file avoids a full PIPE or unbounded
                     # stderr memory if a damaged input repeats decoder messages.
@@ -252,6 +285,8 @@ class AudioPreparation:
                     if code or not output.is_file() or output.stat().st_size <= 44:
                         raise AppError(tr("음원을 준비하지 못했습니다: {name}\n{detail}", name=path.name,
                                           detail=detail or tr("오디오 트랙을 확인하세요.")))
+                    if rendition.skip_silence or rendition.loop:
+                        output = self._arrange(output, rendition)
                     result = output
                     with self._lock:
                         superseded = self._paths.get(key)
@@ -274,9 +309,34 @@ class AudioPreparation:
                         self._process = None
                         self._running = None
                 if not self._closed.is_set():
-                    self.events.put((path, amplification, result, error))
+                    self.events.put((path, rendition, result, error))
         finally:
             scene_cache.clear(self._directory)
+
+    def _arrange(self, decoded: Path, rendition: Rendition) -> Path:
+        """Skip the silence around a decoded cue and lay out its passes back to back."""
+        pcm = wave.PcmFile(decoded)
+        output = None
+        try:
+            whole = (wave.Segment(0, pcm.frames),)
+            cue = wave.crop(whole, *wave.sounding_range(pcm, whole)) if rendition.skip_silence else whole
+            passes = max(1, math.ceil(LOOP_SECONDS * pcm.rate / wave.length(cue))) if rendition.loop else 1
+            if passes == 1 and cue == whole:
+                return decoded
+            name = f"{decoded.stem}.{passes}.wav"
+            output = decoded.with_name(name)
+            wave.write_wav(pcm, cue * passes, output)
+        except BaseException:
+            if output is not None:
+                output.unlink(missing_ok=True)
+            raise
+        finally:
+            pcm.close()
+        try:
+            decoded.unlink(missing_ok=True)
+        except OSError:
+            pass  # Removed with the session.
+        return output
 
     def close(self) -> None:
         self._closed.set()
@@ -298,8 +358,12 @@ class AudioTransport:
         self.path: Path | None = None
         self.state = "stopped"
         self.volume = 100.0
+        self.loop = False
         self._fade_id = None
         self._generation = 0
+        self._standby = None  # Cued with a seamless copy, to take over at the end of this pass.
+        self._pass_id = None
+        self._pass_ending = False
 
     def cancel_fade(self) -> None:
         self._generation += 1
@@ -312,6 +376,8 @@ class AudioTransport:
 
     def _apply_volume(self, value: float) -> None:
         self.player.set_volume(value)
+        if self._standby is not None:
+            self._standby.set_volume(value)
         self.volume = value
         self.on_change()
 
@@ -320,12 +386,109 @@ class AudioTransport:
         self.cancel_fade()
         self._apply_volume(value)
 
-    def play(self, path: Path | None = None, volume: float | None = None) -> None:
+    # The end of a pass --------------------------------------------------------
+
+    @property
+    def needs_seamless_copy(self) -> bool:
+        """Whether looping was turned on while an ordinary copy was sounding."""
+        return self.loop and self.state != "stopped" and self.player.passes == 1 and self._standby is None
+
+    @property
+    def ended(self) -> bool:
+        """Whether the cue ran out by itself; a waiting copy takes over instead."""
+        return self.state == "playing" and self._standby is None and self.player.mode() == "stopped"
+
+    def set_loop(self, loop: bool) -> None:
+        """Repeat from now on, or finish the pass being played. Neither interrupts the sound."""
+        self.loop = self.player.loop = loop
+        if not loop:
+            self._drop_standby()
+        if self.state == "playing":
+            self.player.play()
+        self._watch_pass()
+        self.on_change()
+
+    def hand_over(self, prepared: Path) -> None:
+        """Continue on ``prepared`` when the current pass ends."""
+        if self.path is None or not self.needs_seamless_copy:
+            return
+        standby = type(self.player)()
+        standby.prepared_paths = {**self.player.prepared_paths, self.path: prepared}
+        try:
+            standby.open(self.path)
+            standby.set_volume(self.volume)
+        except (AppError, OSError):
+            standby.close()  # The ordinary repeat goes on with its short pause.
+            return
+        standby.loop = True
+        self._standby = standby
+        self._watch_pass()
+
+    def _drop_standby(self) -> None:
+        if self._standby is not None:
+            self._standby.close()
+            self._standby = None
+
+    def _stop_watching(self) -> None:
+        self._pass_ending = False
+        if self._pass_id is not None:
+            try:
+                self.scheduler.after_cancel(self._pass_id)
+            except tk.TclError:
+                pass
+            self._pass_id = None
+
+    def _watch_pass(self) -> None:
+        """Act exactly at the end of a pass, without asking MCI to interrupt the sound."""
+        self._stop_watching()
+        if self.state == "playing" and (self._standby is not None or (not self.loop and self.player.passes > 1)):
+            self._pass_id = self.scheduler.after(1, self._pass_tick)
+
+    def _pass_tick(self) -> None:
+        self._pass_id = None
+        try:
+            remaining = self.player.duration - self.player.position()
+            if self._pass_ending and remaining > 1:
+                remaining = 0  # The interface was busy when the pass ended.
+            if remaining > .4:
+                delay = min(200, int((remaining - .3) * 1000))
+            elif remaining > .016:
+                if not self._pass_ending and self._standby is not None:
+                    self.player.loop = False  # Do not start the pass that the other copy plays.
+                    self.player.play()
+                self._pass_ending = True
+                delay = 5
+            else:
+                time.sleep(max(0.0, remaining))
+                self._pass_ending = False
+                if self._standby is None:
+                    # Stopping the device takes a moment, in which the next pass would be heard.
+                    self.player.set_volume(0)
+                    self.stop()
+                    self.player.set_volume(self.volume)
+                    return
+                self._standby.play()
+                finished, self.player, self._standby = self.player, self._standby, None
+                finished.close()
+                self.on_change()
+                return
+            self._pass_id = self.scheduler.after(delay, self._pass_tick)
+        except Exception as exc:
+            self._stop_watching()
+            if self.on_error is None:
+                raise
+            self.on_error(exc)
+
+    def play(self, path: Path | None = None, volume: float | None = None, loop: bool | None = None) -> None:
         self.cancel_fade()
+        if loop is not None and loop != self.loop:
+            self.loop = loop
+            self._drop_standby()
         if path is not None and (Path(path).resolve() != self.path
                                  or (self.state == "stopped" and self.player.outdated())):
             self.path = None
             self.state = "stopped"
+            self._drop_standby()
             self.player.open(Path(path))
             self.path = Path(path).resolve()
         if self.path is None:
@@ -334,8 +497,10 @@ class AudioTransport:
             self._apply_volume(bounded_number(volume, tr("볼륨"), 0, 100))
         if self.state == "stopped":
             self.player.seek(0)
+        self.player.loop = self.loop
         self.player.play()
         self.state = "playing"
+        self._watch_pass()
         self.on_change()
 
     def pause(self) -> None:
@@ -343,17 +508,23 @@ class AudioTransport:
         if self.path and self.state == "playing":
             self.player.pause()
             self.state = "paused"
+            self._stop_watching()
             self.on_change()
 
     def stop(self) -> None:
         self.cancel_fade()
+        self._stop_watching()
+        self._drop_standby()
         self.player.stop()
         self.state = "stopped"
         self.on_change()
 
     def seek(self, seconds: float) -> None:
         if self.path:
-            self.player.seek(bounded_number(seconds, tr("재생 위치"), 0, self.player.duration), self.state == "playing")
+            seconds = bounded_number(seconds, tr("재생 위치"), 0, self.player.duration)
+            self.player.loop = self.loop
+            self.player.seek(seconds, self.state == "playing")
+            self._watch_pass()
 
     def fade(self, start: float, end: float, seconds: float, *, stop_at_zero: bool = False) -> None:
         start = bounded_number(start, tr("시작 볼륨"), 0, 100)
@@ -387,6 +558,8 @@ class AudioTransport:
 
     def close(self) -> None:
         self.cancel_fade()
+        self._stop_watching()
+        self._drop_standby()
         self.player.close()
         self.path = None
         self.state = "stopped"
@@ -416,6 +589,7 @@ class StageAudioFrame(ctk.CTkFrame):
         self.overrides: dict[str, dict] = {}
         self._rows: dict[Path, ctk.CTkFrame] = {}
         self._badges: dict[Path, CategoryBadge] = {}
+        self._loop_buttons: dict[Path, list[ctk.CTkButton]] = {}
         self._folder_groups: dict[Path, tuple[ctk.CTkButton, ctk.CTkFrame]] = {}
         self._expanded_folders: set[Path] = set()
         self._rows_stale = False
@@ -424,10 +598,11 @@ class StageAudioFrame(ctk.CTkFrame):
         self._seek_id = None
         self._video_active = False
         self._video_path: Path | None = None
-        self._pending: tuple[str, Path, float | None, float] | None = None
+        self._pending: tuple[str, Path, float | None, Rendition] | None = None
         # SFX sound over the main cue: each has its own device until it ends.
         self._effects: dict[Path, AudioTransport] = {}
-        self._pending_effects: dict[Path, tuple[str, float | None, float]] = {}
+        self._pending_effects: dict[Path, tuple[str, float | None, Rendition]] = {}
+        self._loop_shown: tuple[bool, bool] | None = None
         self._preparation = AudioPreparation()
         self._default_folder = str(settings.get("audio_folder", ""))
         self.defaults = TrackSettings()
@@ -459,17 +634,19 @@ class StageAudioFrame(ctk.CTkFrame):
         current.columnconfigure(0, weight=1)
         self.current_var = tk.StringVar(self, tr("현재 재생 · 선택한 음원 없음"))
         label(current, textvariable=self.current_var, bold=True, wraplength=430).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
-        button(current, text=tr("음원 설정"), compact=True, command=self._settings_selected).grid(row=0, column=1, padx=(4, 10), pady=(8, 0))
+        self.loop_button = button(current, text=tr("1곡 반복"), compact=True, command=self._toggle_current_loop)
+        self.loop_button.grid(row=0, column=1, padx=(4, 0), pady=(8, 0))
+        button(current, text=tr("음원 설정"), compact=True, command=self._settings_selected).grid(row=0, column=2, padx=(4, 10), pady=(8, 0))
         self.seek_slider = ctk.CTkSlider(current, from_=0, to=1, command=self._seek, height=16)
         self.seek_slider.set(0)
-        self.seek_slider.grid(row=1, column=0, columnspan=2, sticky="ew", padx=14, pady=(4, 0))
+        self.seek_slider.grid(row=1, column=0, columnspan=3, sticky="ew", padx=14, pady=(4, 0))
         self.time_var = tk.StringVar(self, "0:00 / 0:00")
-        label(current, textvariable=self.time_var, muted=True, size=12).grid(row=2, column=0, columnspan=2, sticky="e", padx=14)
+        label(current, textvariable=self.time_var, muted=True, size=12).grid(row=2, column=0, columnspan=3, sticky="e", padx=14)
         controls = ctk.CTkFrame(current, fg_color="transparent")
-        controls.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=(2, 6))
+        controls.grid(row=3, column=0, columnspan=3, sticky="ew", padx=10, pady=(2, 6))
         self._transport_buttons(controls, lambda action: self._run(action), width=46)
         volume = ctk.CTkFrame(current, fg_color="transparent")
-        volume.grid(row=4, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 10))
+        volume.grid(row=4, column=0, columnspan=3, sticky="ew", padx=12, pady=(0, 10))
         volume.columnconfigure(1, weight=1)
         self.volume_var = tk.StringVar(self, "100%")
         label(volume, textvariable=self.volume_var, size=12).grid(row=0, column=0, padx=(0, 8))
@@ -563,7 +740,11 @@ class StageAudioFrame(ctk.CTkFrame):
             control.grid(row=0, column=column, sticky="ew", padx=2)
 
     def update_settings(self, settings: dict) -> None:
+        previous = self.defaults
         self.defaults = TrackSettings.from_dict(settings.get("audio", settings))
+        if self.defaults.skip_silence != previous.skip_silence:
+            for path in self.tracks:
+                self._prepare(path)
         folder = str(settings.get("audio_folder", ""))
         if folder != self._default_folder:
             self._default_folder = folder
@@ -620,11 +801,11 @@ class StageAudioFrame(ctk.CTkFrame):
         self._pending_effects.clear()
         self._show_folder_summary()
         for path in tracks:
-            if path.suffix.lower() in AUDIO_EXTENSIONS:
-                self._preparation.request(path, amplification=self.track_settings(path).amplification)
+            self._prepare(path)
         if unchanged:
             for path in tracks:
                 self._show_category(path)
+                self._show_loop(path)
         else:
             self._rows_stale = True  # Drawn below, or when the operator returns to this view.
         problem = self.order.load(folder, tracks)
@@ -641,6 +822,7 @@ class StageAudioFrame(ctk.CTkFrame):
             child.destroy()
         self._rows.clear()
         self._badges.clear()
+        self._loop_buttons.clear()
         self._folder_groups.clear()
         if not tracks:
             label(self.list_frame, text=tr("지원하는 음원 / 영상 파일이 없습니다."), muted=True).grid(row=0, column=0, padx=12, pady=20)
@@ -699,6 +881,11 @@ class StageAudioFrame(ctk.CTkFrame):
         tools = ctk.CTkFrame(row, fg_color="transparent")
         tools.grid(row=0, column=3, sticky="e", padx=(0, 6), pady=8)
         self._transport_buttons(tools, lambda action: self._run(action, path, entry), width=28, fade_width=40)
+        if path.suffix.lower() in AUDIO_EXTENSIONS:
+            repeat = button(tools, text=tr("반복"), compact=True, width=36, command=lambda: self._toggle_loop(path))
+            repeat.grid(row=0, column=5, sticky="ew", padx=2)
+            self._loop_buttons.setdefault(path, []).append(repeat)
+            self._paint_loop(repeat, self.track_settings(path).loop)
         # Everything beside the title keeps its size, so a long title wraps in what is left.
         handle = 50 if entry else 0
         row.bind("<Configure>", lambda event: name_label.configure(wraplength=max(65, (
@@ -718,6 +905,60 @@ class StageAudioFrame(ctk.CTkFrame):
             self._badges[path].set_category(category)
             self._rows[path].configure(fg_color=CATEGORY_TINTS[category])
         self.order.show_category(path)
+
+    @staticmethod
+    def _paint_loop(control: ctk.CTkButton, on: bool) -> None:
+        control.configure(fg_color=ACCENT if on else "#e3eaf5", hover_color="#1d4ed8" if on else "#d4deed",
+                          text_color="white" if on else TEXT)
+
+    def _show_loop(self, path: Path) -> None:
+        on = self.track_settings(path).loop
+        # A row that left either list took its button with it.
+        controls = [control for control in self._loop_buttons.get(path, []) if control.winfo_exists()]
+        self._loop_buttons[path] = controls
+        for control in controls:
+            self._paint_loop(control, on)
+
+    def _current_cue(self) -> Path | None:
+        """The audio cue that the panel under the list describes."""
+        if self._video_active:
+            return None
+        path = self.transport.path if self.transport.state != "stopped" else self.selected or self.transport.path
+        return path if path is not None and path.suffix.lower() in AUDIO_EXTENSIONS else None
+
+    def _toggle_current_loop(self) -> None:
+        path = self._current_cue()
+        if path is not None:
+            self._toggle_loop(path)
+
+    def _toggle_loop(self, path: Path) -> None:
+        """Remember the choice for this cue and apply it to a cue already sounding."""
+        try:
+            entry = dict(self._read_directory_settings(path.parent).get(path.name, {}))
+            if entry.pop("loop", False) is not True:
+                entry["loop"] = True
+            write_track_entry(path, entry)
+            self._remember(path, entry)
+            self._loop_changed(path)
+        except (AppError, OSError) as exc:
+            self._error(exc)
+
+    def _loop_changed(self, path: Path) -> None:
+        self._show_loop(path)
+        on = self.track_settings(path).loop
+        for transport in (self.transport, self._effects.get(path.resolve())):
+            if transport is not None and transport.path == path.resolve() and transport.state != "stopped" and transport.loop != on:
+                transport.set_loop(on)
+        self._prepare(path, urgent=True)
+        self._refresh_transport()
+
+    def _rendition(self, path: Path) -> Rendition:
+        settings = self.track_settings(path)
+        return Rendition(settings.amplification, settings.skip_silence, settings.loop)
+
+    def _prepare(self, path: Path, *, urgent: bool = False) -> None:
+        if path.suffix.lower() in AUDIO_EXTENSIONS:
+            self._preparation.request(path, self._rendition(path), urgent=urgent)
 
     def _tag_folder(self, directory: Path, category: str | None) -> None:
         self._tag([path for path in self.tracks if path.is_relative_to(directory)], category)
@@ -759,6 +1000,9 @@ class StageAudioFrame(ctk.CTkFrame):
         self._select(path, entry)
         menu = tk.Menu(self, tearoff=False)
         menu.add_command(label=tr("이 음원 설정"), command=lambda: self._settings_dialog(path))
+        if path.suffix.lower() in AUDIO_EXTENSIONS:
+            menu.add_command(label=tr("1곡 반복 끄기") if self.track_settings(path).loop else tr("1곡 반복 켜기"),
+                             command=lambda: self._toggle_loop(path))
         menu.add_separator()
         for text, category in ((tr("BGM 딱지"), BGM), (tr("SFX 딱지"), SFX), (tr("자동 (파일명·폴더 기준)"), None)):
             menu.add_command(label=text, command=lambda c=category: self._tag([path], c))
@@ -795,7 +1039,13 @@ class StageAudioFrame(ctk.CTkFrame):
         """Keep same-name cues independent and retain per-directory settings files."""
         previous = self._read_directory_settings(path.parent).get(path.name, {})
         entry = {} if values is None else asdict(TrackSettings.from_dict(values))
-        # Volume defaults and the BGM/SFX tag are separate choices.
+        # Without its own choice a cue follows the app setting.
+        if values is None or "skip_silence" not in values:
+            entry.pop("skip_silence", None)
+        # Volume defaults, looping and the BGM/SFX tag are separate choices.
+        entry.pop("loop", None)
+        if (values if values is not None and "loop" in values else previous).get("loop"):
+            entry["loop"] = True
         if "category" in previous:
             entry["category"] = previous["category"]
         write_track_entry(path, entry)
@@ -818,12 +1068,15 @@ class StageAudioFrame(ctk.CTkFrame):
     def _settings_dialog(self, path: Path) -> None:
         try:
             values = asdict(self.track_settings(path))
+            looping = values.pop("loop")
+            values.pop("skip_silence")
+            own_skip = (self._track_entry(path) or {}).get("skip_silence")
         except AppError as exc:
             self._error(exc)
             return
         dialog = ctk.CTkToplevel(self)
         dialog.title(tr("이 음원 설정"))
-        dialog.geometry("440x560")
+        dialog.geometry("440x650")
         dialog.transient(self.winfo_toplevel())
         dialog.columnconfigure(1, weight=1)
         label(dialog, text=path.name, bold=True, wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w", padx=16, pady=14)
@@ -834,8 +1087,18 @@ class StageAudioFrame(ctk.CTkFrame):
             variable = tk.StringVar(dialog, f"{value:g}")
             ctk.CTkEntry(dialog, textvariable=variable, width=100, font=font()).grid(row=row_index, column=1, padx=16, pady=7, sticky="ew")
             variables[key] = variable
+        loop_var = tk.BooleanVar(dialog, looping)
+        skips = {None: tr("앱 설정 따름"), True: tr("건너뛰기"), False: tr("그대로 재생")}
+        skip_var = tk.StringVar(dialog, skips[own_skip])
+        audio = path.suffix.lower() in AUDIO_EXTENSIONS
+        if audio:
+            label(dialog, text=tr("앞뒤 무음")).grid(row=10, column=0, padx=16, pady=7, sticky="w")
+            ctk.CTkSegmentedButton(dialog, values=list(skips.values()), variable=skip_var, font=font(12)).grid(
+                row=10, column=1, padx=16, pady=7, sticky="ew")
+            CheckBox(dialog, text=tr("1곡 반복 (끌 때까지 계속 재생)"), variable=loop_var, font=font()).grid(
+                row=11, column=0, columnspan=2, padx=16, pady=7, sticky="w")
         error_var = tk.StringVar(dialog, tr("증폭 100%는 원본 음량입니다. 설정은 이 폴더에 저장됩니다."))
-        label(dialog, textvariable=error_var, size=12, wraplength=400).grid(row=9, column=0, columnspan=2, padx=16, pady=8)
+        label(dialog, textvariable=error_var, size=12, wraplength=400).grid(row=12, column=0, columnspan=2, padx=16, pady=8)
 
         def save(reset=False):
             try:
@@ -845,13 +1108,19 @@ class StageAudioFrame(ctk.CTkFrame):
                     checked = {key: bounded_number(variable.get(), tr(names[key]), 0,
                                                    600 if key.endswith("seconds") else 1000 if key == "amplification" else 100)
                                for key, variable in variables.items()}
+                    if audio:
+                        checked["loop"] = loop_var.get()
+                        chosen = next(key for key, text in skips.items() if text == skip_var.get())
+                        if chosen is not None:
+                            checked["skip_silence"] = chosen
                     self._save_track_settings(path, checked)
                 dialog.destroy()
+                self._loop_changed(path)
             except (OSError, AppError) as exc:
                 error_var.set(str(exc))
 
-        button(dialog, text=tr("전역 기본값 사용"), command=lambda: save(True)).grid(row=10, column=0, padx=16, pady=10, sticky="ew")
-        button(dialog, text=tr("저장"), accent=True, command=save).grid(row=10, column=1, padx=16, pady=10, sticky="ew")
+        button(dialog, text=tr("전역 기본값 사용"), command=lambda: save(True)).grid(row=13, column=0, padx=16, pady=10, sticky="ew")
+        button(dialog, text=tr("저장"), accent=True, command=save).grid(row=13, column=1, padx=16, pady=10, sticky="ew")
         dialog.after(50, lambda: dialog.winfo_exists() and dialog.grab_set())
 
     def _resolve_target(self, target: str) -> Path | None:
@@ -930,12 +1199,13 @@ class StageAudioFrame(ctk.CTkFrame):
             return
         config = self.track_settings(path)
         if action in {"play", "fade_in"}:
-            prepared = self._preparation.cached(path, config.amplification)
+            rendition = self._rendition(path)
+            prepared = self._preparation.cached(path, rendition)
             if prepared is None:
-                self._pending = (action, path, value, config.amplification)
+                self._pending = (action, path, value, rendition)
                 self._select(path)
                 self.folder_var.set(tr("음원 준비 중 · {name} (준비되면 재생합니다. ■로 취소)", name=path.name))
-                self._preparation.request(path, urgent=True, amplification=config.amplification)
+                self._preparation.request(path, rendition, urgent=True)
                 return
             self.transport.player.prepared_paths[path.resolve()] = prepared
         # A row's pause/stop/out button must never operate a different live cue.
@@ -949,13 +1219,13 @@ class StageAudioFrame(ctk.CTkFrame):
             # Paused streams resume at the operator's volume; new/restarted cues
             # receive their normal-play default.
             volume = None if self.transport.path == path.resolve() and self.transport.state == "paused" else config.default_volume
-            self.transport.play(path, volume)
+            self.transport.play(path, volume, config.loop)
         elif action == "pause":
             self.transport.pause()
         elif action == "stop":
             self.transport.stop()
         elif action == "fade_in":
-            self.transport.play(path, config.fade_in_from)
+            self.transport.play(path, config.fade_in_from, config.loop)
             self.transport.fade(config.fade_in_from, config.fade_in_to, config.fade_in_seconds)
         elif action == "fade_out":
             self.transport.fade(config.fade_out_from, config.fade_out_to, config.fade_out_seconds, stop_at_zero=True)
@@ -987,12 +1257,13 @@ class StageAudioFrame(ctk.CTkFrame):
                     return
                 raise AppError(tr("현재 재생 중인 음원이 아닙니다: {name}", name=path.name))
         elif transport is None or transport.state != "paused":
-            prepared = self._preparation.cached(path, config.amplification)
+            rendition = self._rendition(path)
+            prepared = self._preparation.cached(path, rendition)
             if prepared is None:
-                self._pending_effects[key] = (action, value, config.amplification)
+                self._pending_effects[key] = (action, value, rendition)
                 self._select(path)
                 self.folder_var.set(tr("음원 준비 중 · {name} (준비되면 재생합니다. ■로 취소)", name=path.name))
-                self._preparation.request(path, urgent=True, amplification=config.amplification)
+                self._preparation.request(path, rendition, urgent=True)
                 return
             if transport is None:
                 transport = self._new_effect()
@@ -1003,9 +1274,9 @@ class StageAudioFrame(ctk.CTkFrame):
                 resuming = transport.state == "paused"
                 if transport.state == "playing":
                     transport.stop()  # Pressing an effect again strikes it again.
-                transport.play(path, None if resuming else config.default_volume)
+                transport.play(path, None if resuming else config.default_volume, config.loop)
             elif action == "fade_in":
-                transport.play(path, config.fade_in_from)
+                transport.play(path, config.fade_in_from, config.loop)
                 transport.fade(config.fade_in_from, config.fade_in_to, config.fade_in_seconds)
             elif action == "pause":
                 transport.pause()
@@ -1054,7 +1325,7 @@ class StageAudioFrame(ctk.CTkFrame):
     def _poll_effects(self) -> None:
         for key, transport in list(self._effects.items()):
             try:
-                if transport.state == "stopped" or (transport.state == "playing" and transport.player.mode() == "stopped"):
+                if transport.state == "stopped" or transport.ended:
                     self._drop_effect(key)
                     self._refresh_effects()
             except (AppError, OSError) as exc:
@@ -1066,7 +1337,8 @@ class StageAudioFrame(ctk.CTkFrame):
         if self._closed or not hasattr(self, "effects_stop"):
             return
         live = [(key, transport) for key, transport in self._effects.items() if transport.state != "stopped"]
-        names = [("Ⅱ " if transport.state == "paused" else "") + key.stem for key, transport in live]
+        names = [("Ⅱ " if transport.state == "paused" else "") + (tr("반복") + " " if transport.loop else "") + key.stem
+                 for key, transport in live]
         self.effects_var.set("SFX · " + (", ".join(names) if names else tr("BGM과 함께 재생됩니다")))
         state = "normal" if live else "disabled"
         self.effects_stop.configure(state=state)
@@ -1115,6 +1387,13 @@ class StageAudioFrame(ctk.CTkFrame):
             self.current_var.set(tr("현재 재생 · 선택한 음원 없음"))
         self.volume_var.set(f"{self.transport.volume:.0f}%")
         self.volume_slider.set(self.transport.volume)
+        cue = self._current_cue()
+        live = cue is not None and cue == self.transport.path and self.transport.state != "stopped"
+        shown = (cue is not None, cue is not None and (self.transport.loop if live else self.track_settings(cue).loop))
+        if shown != self._loop_shown:  # Fades refresh this panel thirty times a second.
+            self._loop_shown = shown
+            self.loop_button.configure(state="normal" if shown[0] else "disabled")
+            self._paint_loop(self.loop_button, shown[1])
 
     def _volume(self, value: float) -> None:
         try:
@@ -1151,13 +1430,17 @@ class StageAudioFrame(ctk.CTkFrame):
     def _drain_preparation(self) -> None:
         while True:
             try:
-                path, amplification, prepared, error = self._preparation.events.get_nowait()
+                path, rendition, prepared, error = self._preparation.events.get_nowait()
             except queue.Empty:
                 return
             if prepared:
                 self.transport.player.prepared_paths[path] = prepared
+                if rendition.loop and loop_passes(prepared) > 1:
+                    for transport in (self.transport, self._effects.get(path)):
+                        if transport is not None and transport.path == path and rendition == self._rendition(path):
+                            transport.hand_over(prepared)
             waiting = self._pending_effects.get(path)
-            if waiting and waiting[2] == amplification:
+            if waiting and waiting[2] == rendition:
                 del self._pending_effects[path]
                 if self.folder:
                     self._show_folder_summary()
@@ -1167,7 +1450,7 @@ class StageAudioFrame(ctk.CTkFrame):
                     self._perform(waiting[0], path, waiting[1])
                 except (AppError, OSError) as exc:
                     self._error(exc)
-            if self._pending and self._pending[1].resolve() == path and self._pending[3] == amplification:
+            if self._pending and self._pending[1].resolve() == path and self._pending[3] == rendition:
                 action, pending_path, value, _gain = self._pending
                 self._pending = None
                 if self.folder:
@@ -1215,7 +1498,7 @@ class StageAudioFrame(ctk.CTkFrame):
             self._refresh_transport()
         player = self.transport.player
         position = player.position()
-        if self.transport.state == "playing" and player.mode() == "stopped":
+        if self.transport.ended:
             self.transport.cancel_fade()
             self.transport.state = "stopped"
             self._refresh_transport()

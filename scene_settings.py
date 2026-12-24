@@ -16,7 +16,7 @@ DEFAULTS = {
     "fade_in_from": 0, "fade_in_to": 100,
     "fade_out_seconds": 3.0, "fade_out_from": 100, "fade_out_to": 0,
     "video_encoder": "libx264", "video_preset": "veryslow",
-    "check_updates": True,
+    "check_updates": True, "skip_silence": False,
 }
 # Field names used by the settings window and by its validation messages.
 LABELS = {
@@ -51,7 +51,7 @@ def validate_settings(values: dict) -> dict:
                 raise ValueError(tr("지원하지 않는 영상 프리셋입니다."))
         elif isinstance(default, bool):
             if not isinstance(value, bool):
-                raise ValueError(tr("자동 업데이트 설정을 확인하세요."))
+                raise ValueError(tr("켜기/끄기 설정을 확인하세요: {name}", name=key))
         elif isinstance(default, (int, float)):
             try:
                 value = float(value)

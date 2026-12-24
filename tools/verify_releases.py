@@ -21,7 +21,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.1"
+VERSION = "1.2"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VARIANTS = {
     "scene": ("scene-app.zip", "SCENE-App", "sceneapp.exe"),

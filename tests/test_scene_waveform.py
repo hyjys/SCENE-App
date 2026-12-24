@@ -95,6 +95,22 @@ class WaveformTests(unittest.TestCase):
         self.assertEqual(wave.quiet_point(pcm, whole, 650), 650)  # Too far to move.
         self.assertEqual((wave.quiet_point(pcm, whole, 0), wave.quiet_point(pcm, whole, 5000)), (0, 1000))
 
+    def test_silent_ends_are_found_through_fades_and_mutes(self):
+        whole = wave.silence(wave.silence(self.whole, 0, 700), 1500, 2000)
+        margin = 8000 // 200
+        self.assertEqual(wave.sounding_range(self.pcm, whole), (700 - margin, 1500 + margin))
+        faded = wave.fade(whole, 700, 1500, 0, 1)
+        first, last = wave.sounding_range(self.pcm, faded)
+        self.assertEqual(last, 1500 + margin)
+        self.assertAlmostEqual(first + margin, 700 + 63, delta=2)  # 700 * 63 / 800 passes -55 dB.
+        silent = (wave.Segment(0, 500, True),)
+        self.assertEqual(wave.sounding_range(self.pcm, silent), (0, 500))
+        self.assertEqual(wave.sounding_range(self.pcm, self.whole), (max(0, 57 - margin), 2000))
+
+    def test_repeat_and_insert_keep_everything_else(self):
+        self.assertEqual(self.render(wave.repeat(self.whole, 100, 200, 3)), self.left[:200] + self.left[100:200] * 2 + self.left[200:])
+        self.assertEqual(self.render(wave.insert(self.whole, 50, (wave.Segment(0, 7, True),))), self.left[:50] + [0] * 7 + self.left[50:])
+
     def test_cancelled_render_and_unusable_files_report(self):
         self.runner.cancel()
         with self.assertRaises(Cancelled):

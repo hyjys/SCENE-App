@@ -16,6 +16,8 @@ from i18n import set_language
 from backend import AppError
 import scene_editor as editor
 import scene_library as library
+import scene_mixer as mixer_module
+import scene_waveform as wave
 from ui_theme import prepare_ui
 from support import FFMPEG
 
@@ -148,6 +150,230 @@ class EditWorkspaceTests(unittest.TestCase):
         cut.save()
         self.wait()
         self.assertAlmostEqual(self.seconds(saved), 4, delta=.1)
+
+    def closed(self, source):
+        return source.pcm.samples is None
+
+    def test_copied_part_is_pasted_into_another_cue_even_after_its_own_is_closed(self):
+        cut = self.open()
+        cut.view.set_selection(8000, 16000)
+        cut.copy()
+        origin = cut.recording.source
+        cut.view.set_selection(0, 0)
+        cut.paste()
+        self.assertAlmostEqual(cut.view.frames, 40000, delta=64)
+        cut.undo()
+        self.open("bgm2_왈츠.wav")
+        self.assertFalse(self.closed(origin))
+        cut.view.set_selection(4000, 12000)  # Replaces the selection.
+        cut.paste()
+        self.assertAlmostEqual(cut.view.frames, 32000, delta=64)
+        first, last = cut.view.selection
+        pasted = wave.read(cut.recording.pcm, cut.timeline, first, last)
+        self.assertGreater(max(pasted), 3 * max(wave.read(cut.recording.pcm, cut.timeline, 0, first)))
+        # Something else on the clipboard, and no history, lets the first recording go.
+        cut.view.set_selection(0, 1000)
+        cut.copy()
+        cut.unload()
+        self.assertTrue(self.closed(origin))
+
+    def test_part_of_another_format_is_converted_when_pasted(self):
+        stereo = self.folder / "bgm3_스테레오.wav"
+        subprocess.run([str(FFMPEG), "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=2:sample_rate=16000", "-ac", "2",
+                        str(stereo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.workspace.reload()
+        cut = self.open()
+        cut.view.set_selection(0, 8000)
+        cut.copy()
+        self.open(stereo.name)
+        cut.paste()
+        self.wait()
+        self.assertAlmostEqual(cut.view.frames, 48000, delta=64)
+
+    def test_repeating_silence_and_smoothing(self):
+        cut = self.open()
+        cut.view.set_selection(8000, 16000)
+        cut.repeat(3)
+        self.assertAlmostEqual(cut.view.frames, 48000, delta=64)
+        self.assertEqual(len(wave.joins(cut.timeline)), 2)
+        cut.smooth(.1)
+        self.wait()
+        self.assertEqual(wave.joins(cut.timeline), [])
+        self.assertAlmostEqual(cut.view.frames, 48000 - 2 * 800, delta=64)
+        cut.undo()
+        cut.undo()
+        cut.view.set_selection(0, 0)
+        cut.insert_silence(1.5)
+        self.assertEqual(cut.view.frames, 44000)
+        cut.trim_silence()
+        self.assertAlmostEqual(cut.view.frames, 32000, delta=100)
+
+    def test_effect_is_previewed_without_changing_the_edit_and_then_applied(self):
+        cut = self.open()
+        cut.view.set_selection(8000, 16000)
+        cut.choose_effect("피치·속도")
+        page = cut.effect_bar.page
+        speed = [child for child in page.winfo_children() if isinstance(child, ctk.CTkEntry)][1]
+        speed.delete(0, "end")
+        speed.insert(0, "50")
+        cut.choose_effect("음량")
+        cut.choose_effect("피치·속도")  # What was typed before is still there.
+        self.assertEqual(page.values(), {"pitch": 0, "speed": 50})
+        page.submit(page.form.preview)
+        self.wait(lambda: cut.playing)
+        self.assertEqual((cut.view.frames, self.workspace.has_unsaved), (32000, False))
+        self.wait(lambda: cut.view.playhead is not None)
+        self.assertAlmostEqual(cut.view.playhead, 8000 + 400, delta=10)  # Half speed: .1 s heard is .05 s of the original.
+        with patch.object(editor.effects, "apply", side_effect=AssertionError("computed twice")):
+            page.submit(page.form.apply)
+        self.assertAlmostEqual(cut.view.frames, 40000, delta=400)
+        self.assertFalse(cut.playing)
+        sources = set(cut._sources)
+        self.assertEqual(len(sources), 2)
+        cut.unload()
+        self.assertTrue(all(self.closed(source) for source in sources))
+
+    def test_an_effect_for_an_edit_that_changed_meanwhile_is_dropped(self):
+        cut = self.open()
+        cut.apply_effect(editor.effects.Gain(-6))
+        cut.view.set_selection(0, 8000)
+        cut.delete()
+        self.wait()
+        self.assertAlmostEqual(cut.view.frames, 24000, delta=64)
+        self.assertEqual((len(cut._undo), cut._sources), (1, {cut.recording.source}))
+
+    def test_invalid_effect_value_is_reported_and_changes_nothing(self):
+        cut = self.open()
+        cut.choose_effect("음량")
+        page = cut.effect_bar.page
+        page.readers["gain"] = lambda: "크게"
+        page.submit(page.form.apply)
+        self.assertIn("숫자", self.workspace.status_var.get())
+        self.assertFalse(self.workspace.has_unsaved)
+        cut.choose_effect("음량")
+        self.assertFalse(cut.effect_bar.winfo_manager())
+
+    def mix(self, *names):
+        self.workspace._show_tool("트랙 합치기")
+        mixer = self.workspace.mixer
+        for name in names:
+            mixer.add([self.folder / name])
+            self.wait()
+        return mixer
+
+    def test_tracks_are_arranged_mixed_and_saved_without_touching_the_originals(self):
+        before = {path: path.read_bytes() for path in self.workspace.tracks}
+        mixer = self.mix("bgm1_오프닝.wav", "효과음/sfx1_종.wav")
+        self.assertEqual([(track.name, track.category) for track in mixer.mix], [("bgm1_오프닝", "bgm"), ("sfx1_종", "sfx")])
+        mixer._clip_vars["offset"].set("0:03.5")
+        mixer._clip_typed()
+        self.assertEqual(mixer.mix[1].clips[0].offset, round(3.5 * 44100))
+        mixer.volume_var.set("50")
+        mixer._volume_chosen()
+        self.assertEqual(mixer.mix[1].volume, 50)
+        self.assertTrue(self.workspace.has_unsaved)
+        saved = self.folder / "bgm7_합본.mp3"
+        with patch.object(mixer_module.filedialog, "asksaveasfilename", return_value=str(saved)):
+            mixer.save()
+        self.assertTrue(self.workspace.busy)
+        self.wait()
+        self.assertEqual(self.errors, [])
+        self.assertAlmostEqual(self.seconds(saved), 7.5, delta=.1)
+        self.assertFalse(self.workspace.has_unsaved)
+        self.assertIn(saved, self.workspace.tracks)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith(".")], [])
+
+    def test_mix_editing_can_be_undone_and_releases_audio(self):
+        mixer = self.mix("bgm1_오프닝.wav")
+        whole = mixer.mix
+        mixer.view.set_cursor(44100)
+        mixer.split()
+        self.assertEqual([(c.offset, c.frames) for c in mixer.mix[0].clips], [(0, 44100), (44100, 3 * 44100)])
+        mixer.duplicate()
+        self.assertEqual([c.offset for c in mixer.mix[0].clips], [0, 44100, 4 * 44100])
+        mixer.delete()
+        self.assertEqual(len(mixer.mix[0].clips), 2)
+        mixer.delete_track()
+        self.assertEqual((mixer.mix, mixer.play_button.cget("state")), ((), "disabled"))
+        for _ in range(4):
+            mixer.undo()
+        self.assertEqual(mixer.mix, whole)
+        source = whole[0].clips[0].source
+        mixer.undo()  # Adding the track.
+        self.assertFalse(self.closed(source))
+        self.mix("bgm2_왈츠.wav")  # What could have been redone is gone.
+        self.assertTrue(self.closed(source))
+
+    def test_mix_plays_from_the_cursor_and_keeps_its_render(self):
+        mixer = self.mix("bgm1_오프닝.wav", "bgm2_왈츠.wav")
+        mixer.view.set_cursor(2 * 44100)
+        mixer.play()
+        self.wait(lambda: mixer.playing)
+        self.assertEqual(mixer._player.commands, [("seek", 2.0), ("play", None)])
+        self.wait(lambda: mixer.view.playhead == round(2.1 * 44100))
+        mixer.stop()
+        with patch.object(mixer_module.mixing, "render", side_effect=AssertionError("mixed twice")):
+            mixer.play()
+        self.assertTrue(mixer.playing)
+        self.workspace._show_tool("컷 편집")
+        self.assertFalse(mixer.playing)
+        self.workspace._show_tool("트랙 합치기")
+        for index in range(2):
+            mixer._apply(mixer_module.mixing.change_track(mixer.mix, index, muted=True), (index, None))
+        mixer.play()
+        self.wait()
+        self.assertIn("음소거", self.errors.pop())
+
+    def test_the_edited_selection_becomes_a_track_and_tracks_survive_another_folder(self):
+        cut = self.open()
+        cut.view.set_selection(0, 8000)
+        cut.silence()
+        cut.view.set_selection(0, 16000)
+        self.workspace._show_tool("트랙 합치기")
+        mixer = self.workspace.mixer
+        mixer.add_cut()
+        self.wait()
+        clip = mixer.mix[0].clips[0]
+        self.assertAlmostEqual(clip.frames, 2 * 44100, delta=50)
+        self.assertEqual(max(wave.read(clip.source.pcm, clip.timeline, 0, 40000)), 0)
+        self.workspace.load_folder(self.folder / "효과음")
+        self.assertEqual(len(mixer.mix), 1)
+        self.assertTrue(self.workspace.has_unsaved)
+
+    def test_dragging_moves_snaps_trims_and_changes_track(self):
+        self.show()
+        mixer = self.mix("bgm1_오프닝.wav", "bgm2_왈츠.wav")
+        view, canvas = mixer.view, mixer.view.canvas
+        x = lambda seconds: round(view._x(seconds * 44100))
+        y = lambda index: round(sum(view._lane(index)) / 2)
+
+        def drag(start, end):
+            canvas.event_generate("<ButtonPress-1>", x=start[0], y=start[1])
+            canvas.event_generate("<B1-Motion>", x=end[0], y=end[1])
+            canvas.event_generate("<ButtonRelease-1>", x=end[0], y=end[1])
+            self.root.update()
+
+        drag((x(1), y(1)), (x(5) + 3, y(1)))  # Near the end of the first track.
+        self.assertEqual(mixer.mix[1].clips[0].offset, 4 * 44100)
+        drag((x(4), y(0)), (x(3), y(0)))
+        self.assertAlmostEqual(mixer.mix[0].clips[0].frames / 44100, 3, delta=.1)
+        drag((x(5), y(1)), (x(5), y(0)))
+        self.assertEqual([len(track.clips) for track in mixer.mix], [2, 0])
+        self.assertEqual(view.selected, (0, 1))
+        steps = len(mixer._undo)
+        drag((x(1), y(0)), (x(1), y(0)))  # A click only marks the position.
+        self.assertEqual((len(mixer._undo), view.selected), (steps, (0, 0)))
+        self.assertAlmostEqual(view.cursor / 44100, 1, delta=.05)
+        hidden = view.lanes_bar.cget("button_color")
+        self.assertEqual(hidden, "white")
+        for _ in range(8):
+            mixer._apply(mixer.mix + (mixer_module.Track("빈 트랙", None, ()),), view.selected)
+        self.root.update()
+        self.assertNotEqual(view.lanes_bar.cget("button_color"), hidden)
+        top, _bottom = view._lane(0)
+        view.heads.event_generate("<Button-1>", x=view.px(50), y=round(top + view.px(50)))
+        self.assertTrue(mixer.mix[0].solo)
 
     def test_undo_redo_and_shortcuts(self):
         self.show()
@@ -359,16 +585,30 @@ class EditWorkspaceTests(unittest.TestCase):
             workspace.pack(fill="both", expand=True)
             workspace.activate(self.folder)
             root.update()
-            cut, level = workspace.cut, workspace.level
+            cut, mixer, level = workspace.cut, workspace.mixer, workspace.level
             pages = {"컷 편집": [cut.play_button, cut.save_button, cut.export_button, cut.undo_button, cut.redo_button,
-                              *cut._range_buttons, *cut._zoom_buttons, *cut._entries],
+                              cut.paste_button, *cut._range_buttons, *cut._whole_buttons, *cut._zoom_buttons, *cut._entries],
+                     "트랙 합치기": [mixer.play_button, mixer.save_button, mixer.undo_button, mixer.redo_button, mixer.volume_entry,
+                                mixer.add_button, mixer.cut_button, mixer.file_button, mixer.delete_track_button,
+                                *mixer._mix_buttons, *mixer._clip_controls],
                      "음파 크기 맞추기": [level.undo_button, level.measure_button,
                                    *(w for g in level.groups.values() for w in (g.match_button, g.auto_button, g.entry))]}
-            for page, controls in pages.items():
+            pages = [(page, "", controls) for page, controls in pages.items()]
+            pages[1:1] = [("컷 편집", name, []) for name in editor.EFFECT_NAMES]
+            for page, effect, controls in pages:
                 workspace._show_tool(page)
+                if page == "컷 편집":
+                    cut.choose_effect(effect)
                 root.update()
+                if effect:
+                    controls = [*cut.effect_bar.page.winfo_children(), cut.save_button]
+                    self.assertGreater(cut.view.canvas.winfo_height(), 80)
+                    rights = sorted((c.winfo_x(), c.winfo_x() + c.winfo_width()) for c in cut.effect_bar.page.winfo_children()
+                                    if c.winfo_manager())
+                    self.assertTrue(all(a[1] <= b[0] for a, b in zip(rights, rights[1:])), (language, effect))
+                    controls = [control for control in controls if control.winfo_manager()]
                 for control in controls:
-                    with self.subTest(language=language, page=page, control=str(control)):
+                    with self.subTest(language=language, page=page, effect=effect, control=str(control)):
                         self.assertTrue(control.winfo_ismapped())
                         self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth())
                         self.assertLessEqual(control.winfo_rootx() + control.winfo_width(), root.winfo_rootx() + root.winfo_width())
