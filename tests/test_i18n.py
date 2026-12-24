@@ -107,7 +107,7 @@ class TranslationTests(unittest.TestCase):
                     if isinstance(text, ast.Constant) and isinstance(text.value, str) and re.search(r"[가-힣]", text.value):
                         with self.subTest(file=path.name, line=text.lineno):
                             self.assertIn(text.value, i18n._english)
-        named = (*scene_app.MODES, scene_editor.CUT, scene_editor.LEVEL, scene_stage.LOCAL, scene_stage.WEB,
+        named = (*scene_app.MODES, scene_editor.CUT, scene_editor.MIX, scene_editor.LEVEL, *scene_editor.EFFECT_NAMES, scene_stage.LOCAL, scene_stage.WEB,
                  StageAudioFrame.NUMBERED, StageAudioFrame.SCRIPT,
                  *scene_script.ACTIONS.values(), *scene_settings.LABELS.values())
         for text in named:

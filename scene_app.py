@@ -783,7 +783,7 @@ class SceneApp(ctk.CTk):
     def _confirm_discarding_edits(self) -> bool:
         if self.editor is None or not self.editor.has_unsaved or not self._show_dialogs:
             return True
-        return messagebox.askyesno(tr("저장하지 않은 편집"), tr("저장하지 않은 컷 편집이 있습니다. 버리고 계속할까요?"),
+        return messagebox.askyesno(tr("저장하지 않은 편집"), tr("저장하지 않은 편집이 있습니다. 버리고 계속할까요?"),
                                    icon="warning", parent=self)
 
     def _on_close(self) -> None:

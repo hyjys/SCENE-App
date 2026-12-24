@@ -348,12 +348,15 @@ class SettingsDialog(ctk.CTkToplevel):
                 button(content, text=tr("폴더 선택"), compact=True, command=self._browse_folder).grid(row=row, column=2, padx=(0, 8))
         self.updates = tk.BooleanVar(self, settings["check_updates"])
         ctk.CTkCheckBox(content, text=tr("준비 모드 시작 시 업데이트 자동 확인"), variable=self.updates, font=font()).grid(row=len(LABELS), column=0, columnspan=3, padx=8, pady=10,sticky="w")
-        label(content,text=tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nAMF(AMD): quality(느린 프리셋)·balanced / NVENC: p7·p4 / QSV: veryslow·medium\nGPU 인코딩에는 지원 장치와 드라이버가 필요합니다."), muted=True,wraplength=580).grid(row=len(LABELS)+1,column=0,columnspan=3,sticky="ew",padx=8,pady=6)
+        self.skip_silence = tk.BooleanVar(self, settings.get("skip_silence", DEFAULTS["skip_silence"]))
+        ctk.CTkCheckBox(content, text=tr("무대 재생 시 음원 앞뒤 무음 건너뛰기 (원본 유지)"), variable=self.skip_silence, font=font()).grid(row=len(LABELS)+1, column=0, columnspan=3, padx=8, pady=10, sticky="w")
+        label(content,text=tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nAMF(AMD): quality(느린 프리셋)·balanced / NVENC: p7·p4 / QSV: veryslow·medium\nGPU 인코딩에는 지원 장치와 드라이버가 필요합니다."), muted=True,wraplength=580).grid(row=len(LABELS)+2,column=0,columnspan=3,sticky="ew",padx=8,pady=6)
         self.error = tk.StringVar(self)
-        label(content,textvariable=self.error,wraplength=580).grid(row=len(LABELS)+2,column=0,columnspan=3,sticky="ew",padx=8)
+        label(content,textvariable=self.error,wraplength=580).grid(row=len(LABELS)+3,column=0,columnspan=3,sticky="ew",padx=8)
         def save():
             values = {key: value.get() for key,value in self.vars.items()}
             values["check_updates"] = self.updates.get()
+            values["skip_silence"] = self.skip_silence.get()
             try:
                 folder = values["audio_folder"] = values["audio_folder"].strip()
                 if folder and folder != settings.get("audio_folder") and not Path(folder).is_dir():

@@ -106,13 +106,19 @@ class TrackSettings:
     fade_out_seconds: float = 3
     fade_out_from: float = 100
     fade_out_to: float = 0
+    skip_silence: bool = False
+    loop: bool = False
 
     @classmethod
     def from_dict(cls, data: dict | None = None, defaults: TrackSettings | None = None) -> TrackSettings:
         values = asdict(defaults or cls())
         if isinstance(data, dict):
             for key in values:
-                if key in data:
+                if key in data and isinstance(getattr(cls, key), bool):
+                    if not isinstance(data[key], bool):
+                        raise AppError(tr("켜기/끄기 설정을 확인하세요: {name}", name=key))
+                    values[key] = data[key]
+                elif key in data:
                     maximum = 600 if key.endswith("seconds") else (1000 if key == "amplification" else 100)
                     values[key] = bounded_number(data[key], key, 0, maximum)
         return cls(**values)

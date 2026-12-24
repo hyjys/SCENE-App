@@ -1,4 +1,4 @@
-"""Edit mode: Audacity-style cutting, and matching the loudness of a show's cues."""
+"""Edit mode: Audacity-style cutting and effects, mixing tracks, and matching loudness."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import queue
-import re
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -21,25 +20,22 @@ from backend import AppError, Cancelled, ProcessRunner
 from i18n import tr
 import scene_cache
 from scene_audio import MciPlayer
+from scene_effect_bar import Choice, EffectBar, Form, Slider
+import scene_effects as effects
 from scene_leveler import LoudnessPanel
 from scene_library import (AUDIO_EXTENSIONS, BACKUP_FOLDER, TrackSettings, category_of, file_signature, list_media,
                            read_directory_settings, replace_media, set_category, work_folder)
 from scene_loudness import BatchRunner
-from scene_wave_view import CueRow, CueTable, WaveView, format_position
+from scene_mixer import MixPanel
+from scene_wave_view import CueRow, CueTable, WaveView, format_position, parse_position
 import scene_waveform as wave
-from ui_theme import BACKGROUND, CATEGORY_LABELS, button, font, label, short_path
+from ui_theme import ACCENT, BACKGROUND, CATEGORY_LABELS, TEXT, button, font, label, short_path
 
 
-CUT, LEVEL = "컷 편집", "음파 크기 맞추기"
-
-
-def parse_position(text: str) -> float:
-    """Read ``83.5``, ``1:23.5`` or ``1:02:03`` as seconds."""
-    match = re.fullmatch(r"\s*(?:(?:(\d+):)?(\d+):)?(\d+(?:\.\d*)?|\.\d+)\s*", text)
-    if not match:
-        raise AppError(tr("시간은 분:초 또는 초로 입력하세요. (예: 1:23.5)"))
-    hours, minutes, seconds = (float(part or 0) for part in match.groups())
-    return hours * 3600 + minutes * 60 + seconds
+CUT, MIX, LEVEL = "컷 편집", "트랙 합치기", "음파 크기 맞추기"
+ARRANGING = "구간 반복", "무음 넣기", "이음매 부드럽게"
+SOUND = "음량", "이퀄라이저", "피치·속도", "노이즈 줄이기", "에코·울림"
+EFFECT_NAMES = ARRANGING + SOUND
 
 
 @dataclass(eq=False)
@@ -52,7 +48,7 @@ class Job:
 
 
 class EditWorkspace(ctk.CTkFrame):
-    """One show folder, one background job at a time, and the two editing tools."""
+    """One show folder, one background job at a time, and the three editing tools."""
 
     def __init__(self, parent, *, on_error: Callable[[str], None], show_dialogs: bool = True) -> None:
         super().__init__(parent, fg_color=BACKGROUND, corner_radius=0)
@@ -75,8 +71,10 @@ class EditWorkspace(ctk.CTkFrame):
         host.columnconfigure(0, weight=1)
         host.rowconfigure(0, weight=1)
         self.cut = CutEditor(host, self)
+        self.mixer = MixPanel(host, self, MciPlayer)
         self.level = LoudnessPanel(host, self)
-        for panel in (self.cut, self.level):
+        self._panels = {CUT: self.cut, MIX: self.mixer, LEVEL: self.level}
+        for panel in self._panels.values():
             panel.grid(row=0, column=0, sticky="nsew")
         self.tool = CUT
         self._show_tool(CUT)
@@ -88,7 +86,7 @@ class EditWorkspace(ctk.CTkFrame):
         header = ctk.CTkFrame(self, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew", padx=14, pady=(8, 6))
         header.columnconfigure(1, weight=1)
-        self.tool_selector = ctk.CTkSegmentedButton(header, values=[tr(CUT), tr(LEVEL)], font=font(13), command=self._show_tool)
+        self.tool_selector = ctk.CTkSegmentedButton(header, values=[tr(name) for name in (CUT, MIX, LEVEL)], font=font(13), command=self._show_tool)
         self.tool_selector.grid(row=0, column=0, sticky="w")
         self.folder_var = tk.StringVar(self, tr("공연 음향 폴더를 선택하세요."))
         label(header, textvariable=self.folder_var, muted=True).grid(row=0, column=1, sticky="ew", padx=14)
@@ -126,7 +124,7 @@ class EditWorkspace(ctk.CTkFrame):
 
     @property
     def has_unsaved(self) -> bool:
-        return self.cut.has_unsaved
+        return self.cut.has_unsaved or self.mixer.has_unsaved
 
     def activate(self, folder: Path | str | None) -> None:
         """Enter the mode, following the stage's folder until another one is chosen."""
@@ -134,7 +132,7 @@ class EditWorkspace(ctk.CTkFrame):
         if self._poll_id is None:
             self._poll_id = self.after(40, self._poll)
         suggested = Path(folder).resolve() if folder else None
-        if suggested is not None and suggested != self._suggested and not self.has_unsaved:
+        if suggested is not None and suggested != self._suggested and not self.cut.has_unsaved:
             self._suggested = suggested
             self.load_folder(suggested)
         elif self.folder is not None:
@@ -144,6 +142,7 @@ class EditWorkspace(ctk.CTkFrame):
         """Leave the mode. Unsaved cuts stay, but playback and measuring stop."""
         self._active = False
         self.cut.stop()
+        self.mixer.stop()
         if self._job is not None:
             self._abandon(self._job)
         self._stop_polling()
@@ -161,6 +160,7 @@ class EditWorkspace(ctk.CTkFrame):
         if self._job is not None:
             self._abandon(self._job)
         self.cut.close()
+        self.mixer.close()
 
     def destroy(self) -> None:
         self.close()
@@ -223,6 +223,7 @@ class EditWorkspace(ctk.CTkFrame):
         try:
             self._drain()
             self.cut.follow_playback()
+            self.mixer.follow_playback()
         finally:
             if self._active and not self._closed:
                 self._poll_id = self.after(40, self._poll)
@@ -279,8 +280,8 @@ class EditWorkspace(ctk.CTkFrame):
     def update_controls(self) -> None:
         for control in self.folder_buttons:
             control.configure(state="disabled" if self.busy else "normal")
-        self.cut.update_controls()
-        self.level.update_controls()
+        for panel in self._panels.values():
+            panel.update_controls()
 
     # Show folder --------------------------------------------------------------
 
@@ -288,7 +289,8 @@ class EditWorkspace(ctk.CTkFrame):
         return not self.show_dialogs or messagebox.askokcancel(title, text, parent=self.winfo_toplevel())
 
     def confirm_discard(self) -> bool:
-        return not self.has_unsaved or self.confirm(tr("저장하지 않은 편집"), tr("저장하지 않은 컷 편집이 있습니다. 버리고 계속할까요?"))
+        """Ask before another cue or folder replaces an unsaved cut; mixed tracks stay either way."""
+        return not self.cut.has_unsaved or self.confirm(tr("저장하지 않은 편집"), tr("저장하지 않은 편집이 있습니다. 버리고 계속할까요?"))
 
     def _choose_folder(self) -> None:
         folder = filedialog.askdirectory(parent=self.winfo_toplevel(), title=tr("공연 음향 폴더"),
@@ -328,8 +330,8 @@ class EditWorkspace(ctk.CTkFrame):
             self.level.measure()
 
     def _refresh_tables(self) -> None:
-        self.cut.show_tracks()
-        self.level.show_tracks()
+        for panel in self._panels.values():
+            panel.show_tracks()
         self.update_controls()
 
     def rows(self) -> list[CueRow]:
@@ -362,45 +364,52 @@ class EditWorkspace(ctk.CTkFrame):
             self.on_error(str(exc))
 
     def _show_tool(self, value: str) -> None:
-        self.tool = CUT if value in {CUT, tr(CUT)} else LEVEL
+        self.tool = next(name for name in self._panels if value in {name, tr(name)})
         self.tool_selector.set(tr(self.tool))
-        if self.tool == CUT:
-            self.level.grid_remove()
-            self.cut.grid()
-        else:
-            self.cut.stop()
-            self.cut.grid_remove()
-            self.level.grid()
+        self.cut.stop()
+        self.mixer.stop()
+        for name, panel in self._panels.items():
+            if name == self.tool:
+                panel.grid()
+            else:
+                panel.grid_remove()
+        if self.tool == LEVEL:
             self.level.measure()
+        elif self.tool == MIX:
+            self.mixer.update_controls()
 
     # Keyboard -----------------------------------------------------------------
 
     def on_escape(self) -> None:
-        if self.cut.playing:
+        if self.cut.playing or self.mixer.playing:
             self.cut.stop()
+            self.mixer.stop()
         else:
             self.cancel()
 
     def _key(self, event) -> str | None:
         # Native menus and popup windows have their own top level.
-        if not self._active or self.tool != CUT or isinstance(event.widget, (tk.Entry, tk.Text)):
+        if not self._active or self.tool == LEVEL or isinstance(event.widget, (tk.Entry, tk.Text)):
             return None
-        return self.cut.key(event)
+        return self._panels[self.tool].key(event)
 
 
 @dataclass(eq=False)
 class Recording:
     path: Path
     signature: tuple[int, int]
-    pcm: wave.PcmFile
-    peaks: wave.Peaks
+    source: wave.Source
+
+    @property
+    def pcm(self) -> wave.PcmFile:
+        return self.source.pcm
+
+    @property
+    def whole(self) -> wave.Timeline:
+        return (wave.Segment(0, self.pcm.frames, source=self.source),)
 
     def close(self) -> None:
-        self.pcm.close()
-        try:
-            self.pcm.path.unlink(missing_ok=True)
-        except OSError:
-            pass  # Removed with the session folder.
+        self.source.close()
 
 
 class CutEditor(ctk.CTkFrame):
@@ -415,10 +424,16 @@ class CutEditor(ctk.CTkFrame):
         self._exported: wave.Timeline | None = None
         self._undo: list[tuple[wave.Timeline, tuple[int, int]]] = []
         self._redo: list[tuple[wave.Timeline, tuple[int, int]]] = []
+        # Audio of the recording, of effects and of the clipboard, closed once nothing uses it.
+        self._sources: set[wave.Source] = set()
+        self._clipboard: tuple[wave.Source, wave.Timeline] | None = None
+        self._trial: tuple[tuple, effects.Result, Path] | None = None
+        self._effect = ""
         self._cache: Path | None = None
         self._player = MciPlayer()
         self._rendered: tuple[wave.Timeline, Path] | None = None
         self._play_end = 0
+        self._play_origin, self._play_scale = 0, 1.0
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
         self.table = CueTable(self, on_select=self.open, on_tag=workspace.tag)
@@ -468,25 +483,50 @@ class CutEditor(ctk.CTkFrame):
         self.length_var = tk.StringVar(self, "")
         label(transport, textvariable=self.length_var, muted=True, size=12).pack(side="left", padx=8)
 
-        tools = ctk.CTkFrame(panel, fg_color="transparent")
-        tools.grid(row=3, column=0, sticky="ew", padx=12, pady=2)
-        self._range_buttons = []
-        for text, command in ((tr("선택 구간 삭제"), self.delete), (tr("선택 구간만 남기기"), self.trim),
-                              (tr("무음으로"), self.silence), (tr("페이드 인"), lambda: self.fade(0, 1)),
-                              (tr("페이드 아웃"), lambda: self.fade(1, 0))):
-            control = button(tools, text=text, compact=True, command=command)
-            control.pack(side="left", padx=(0, 5))
-            self._range_buttons.append(control)
-        self.redo_button = button(tools, text=tr("다시 실행"), compact=True, command=self.redo)
+        rows = ctk.CTkFrame(panel, fg_color="transparent")
+        rows.grid(row=3, column=0, sticky="ew", padx=12, pady=2)
+        rows.columnconfigure(0, weight=1)
+        self._range_buttons, self._whole_buttons, self._effect_buttons = [], [], {}
+
+        def add_row(index: int, controls) -> ctk.CTkFrame:
+            line = ctk.CTkFrame(rows, fg_color="transparent")
+            line.grid(row=index, column=0, sticky="ew", pady=1)
+            for text, command, group in controls:
+                control = button(line, text=text, compact=True, width=52, command=command)
+                control.pack(side="left", padx=(0, 4))
+                group.append(control)
+            return line
+
+        ranged, whole = self._range_buttons, self._whole_buttons
+        first = add_row(0, ((tr("선택 구간 삭제"), self.delete, ranged), (tr("선택 구간만 남기기"), self.trim, ranged),
+                            (tr("무음으로"), self.silence, ranged), (tr("복사"), self.copy, ranged),
+                            (tr("잘라내기"), self.cut_out, ranged)))
+        self.paste_button = button(first, text=tr("붙여넣기"), compact=True, width=52, command=self.paste)
+        self.paste_button.pack(side="left")
+        self.redo_button = button(first, text=tr("다시 실행"), compact=True, width=60, command=self.redo)
         self.redo_button.pack(side="right")
-        self.undo_button = button(tools, text=tr("실행 취소"), compact=True, command=self.undo)
-        self.undo_button.pack(side="right", padx=5)
+        self.undo_button = button(first, text=tr("실행 취소"), compact=True, width=60, command=self.undo)
+        self.undo_button.pack(side="right", padx=4)
+        second = add_row(1, ((tr("페이드 인"), lambda: self.fade(0, 1), ranged),
+                             (tr("페이드 아웃"), lambda: self.fade(1, 0), ranged),
+                             (tr("앞뒤 무음 제거"), self.trim_silence, whole)))
+        third = add_row(2, ())
+        for line, names in ((second, ARRANGING), (third, SOUND)):
+            for name in names:
+                control = button(line, text=tr(name), compact=True, width=52, command=lambda n=name: self.choose_effect(n))
+                control.pack(side="left", padx=(0, 4))
+                self._effect_buttons[name] = control
+                whole.append(control)
+        self.effect_bar = EffectBar(rows, on_error=self.workspace_status, on_close=lambda: self.choose_effect(""))
+        self.effect_bar.grid(row=3, column=0, sticky="ew", pady=(3, 1))
+        self.effect_bar.grid_remove()
+        self._forms = self._effect_forms()
 
         saving = ctk.CTkFrame(panel, fg_color="transparent")
         saving.grid(row=4, column=0, sticky="ew", padx=12, pady=(4, 10))
         saving.columnconfigure(0, weight=1)
         hint = label(saving, muted=True, size=12, justify="left", wraplength=420,
-                     text=tr("드래그: 구간 선택 · Space: 재생/정지 · Delete: 삭제 · Ctrl+Z / Y: 취소/다시 · Ctrl+휠: 확대"))
+                     text=tr("드래그: 구간 선택 · Space: 재생/정지 · Delete: 삭제 · Ctrl+C / X / V: 복사/잘라내기/붙여넣기 · Ctrl+Z / Y: 취소/다시 · Ctrl+휠: 확대"))
         hint.grid(row=0, column=0, sticky="ew")
         saving.bind("<Configure>", lambda event: hint.configure(
             wraplength=max(160, event.width / self._get_widget_scaling() - 330)), add="+")
@@ -529,37 +569,35 @@ class CutEditor(ctk.CTkFrame):
         destination = self._temporary()
 
         def work(runner) -> Recording:
-            signature, pcm = file_signature(path), None
+            signature = file_signature(path)
             try:
                 wave.decode(path, destination, runner)
-                pcm = wave.PcmFile(destination)
-                return Recording(path, signature, pcm, wave.build_peaks(pcm, runner))
             except BaseException:
-                if pcm is not None:
-                    pcm.close()
                 destination.unlink(missing_ok=True)
                 raise
+            return Recording(path, signature, wave.Source.open(destination, runner))
 
         self.workspace.start(work, self._opened, tr("음파를 읽는 중… {name}", name=path.name), discard=Recording.close)
 
     def _opened(self, recording: Recording) -> None:
         self.recording = recording
-        self.timeline = self._saved = (wave.Segment(0, recording.pcm.frames),)
-        self.view.show(recording.pcm, recording.peaks, self.timeline, self.workspace.categories.get(recording.path))
+        self._sources.add(recording.source)
+        self.timeline = self._saved = recording.whole
+        self.view.show(recording.pcm, recording.source.peaks, self.timeline, self.workspace.categories.get(recording.path))
         self._selection_changed()
         self._show_info()
 
     def unload(self, message: str | None = None) -> None:
         self.stop()
         self.view.clear(message or tr("음원을 선택하면 음파가 표시됩니다."))
-        if self.recording is not None:
-            self.recording.close()
-            self.recording = None
+        self.recording = None
         self._forget_render()
+        self._forget_trial()
         self.timeline = self._saved = ()
         self._exported = None
         self._undo.clear()
         self._redo.clear()
+        self._release_sources()
         self.table.select(None)
         self.title_var.set(tr("왼쪽에서 편집할 음원을 선택하세요."))
         self.info_var.set("")
@@ -568,10 +606,11 @@ class CutEditor(ctk.CTkFrame):
 
     def close(self) -> None:
         self._player.close()
-        if self.recording is not None:
-            self.recording.close()
-            self.recording = None
+        self.recording = None
         self._forget_render()
+        for source in self._sources:
+            source.close()
+        self._sources.clear()
         if self._cache is not None:
             scene_cache.clear(self._cache)
 
@@ -598,10 +637,15 @@ class CutEditor(ctk.CTkFrame):
 
         allow([self.play_button, self.export_button, *self._entries, *self._zoom_buttons], ready)
         allow(self._range_buttons, ready and last > first)
+        allow([*self._whole_buttons, *self.effect_bar.buttons], ready)
+        allow([self.paste_button], ready and self._clipboard is not None)
         allow([self.undo_button], ready and bool(self._undo))
         allow([self.redo_button], ready and bool(self._redo))
         allow([self.save_button], ready and self.timeline != self._saved)
         self.play_button.configure(text=tr("■ 정지") if self.playing else tr("▶ 재생"))
+
+    def workspace_status(self, text: str) -> None:
+        self.workspace.status_var.set(text)
 
     # Selection ----------------------------------------------------------------
 
@@ -640,6 +684,7 @@ class CutEditor(ctk.CTkFrame):
         self._undo.append((self.timeline, self.view.selection))
         self._redo.clear()
         self._show_timeline(timeline, selection)
+        self._release_sources()
 
     def _show_timeline(self, timeline: wave.Timeline, selection: tuple[int, int]) -> None:
         self.stop()
@@ -681,6 +726,236 @@ class CutEditor(ctk.CTkFrame):
         if found := self._range():
             self._apply(wave.fade(self.timeline, *found, begin, finish), found)
 
+    def trim_silence(self) -> None:
+        if self.recording is None or self.workspace.busy:
+            return
+        total = wave.length(self.timeline)
+        first, last = wave.sounding_range(self.recording.pcm, self.timeline)
+        if (first, last) == (0, total):
+            self.workspace_status(tr("앞뒤에 잘라 낼 무음이 없습니다."))
+            return
+        self._apply(wave.crop(self.timeline, first, last), (0, 0))
+        rate = self.recording.pcm.rate
+        self.workspace_status(tr("앞 {lead}초, 뒤 {tail}초의 무음을 잘라 냈습니다.", lead=f"{first / rate:.2f}",
+                                 tail=f"{(total - last) / rate:.2f}"))
+
+    # Clipboard ----------------------------------------------------------------
+
+    def copy(self) -> None:
+        if found := self._quiet_range():
+            self._clipboard = self.recording.source, wave.crop(self.timeline, *found)
+            self._release_sources()
+            self.workspace_status(tr("{seconds}초를 복사했습니다. 다른 음원을 열어 붙여 넣을 수도 있습니다.",
+                                     seconds=f"{(found[1] - found[0]) / self.recording.pcm.rate:.2f}"))
+            self.update_controls()
+
+    def cut_out(self) -> None:
+        if found := self._quiet_range():
+            self._clipboard = self.recording.source, wave.crop(self.timeline, *found)
+            self._apply(wave.delete(self.timeline, *found), (found[0], found[0]))
+            self.update_controls()
+
+    def paste(self) -> None:
+        """Put the copied part at the cursor, or in place of the selection."""
+        if self.recording is None or self.workspace.busy or self._clipboard is None:
+            return
+        origin, copied = self._clipboard
+        target = self.recording.pcm
+        if (origin.pcm.rate, origin.pcm.channels) == (target.rate, target.channels):
+            self._insert(copied)
+            return
+        folder, before = self._temporary().parent, self.timeline
+
+        def done(source: wave.Source) -> None:
+            self._sources.add(source)
+            if self.timeline == before:
+                self._insert((wave.Segment(0, source.pcm.frames, source=source),))
+            else:
+                self._release_sources()
+
+        self.workspace.start(lambda runner: effects.convert(origin.pcm, copied, target, folder, runner), done,
+                             tr("복사한 구간을 이 음원에 맞게 바꾸는 중…"), discard=wave.Source.close)
+
+    def _insert(self, added: wave.Timeline) -> None:
+        first, last = self.view.selection
+        first = wave.quiet_point(self.recording.pcm, self.timeline, first)
+        last = max(first, wave.quiet_point(self.recording.pcm, self.timeline, last))
+        self._apply(wave.insert(wave.delete(self.timeline, first, last), first, added), (first, first + wave.length(added)))
+
+    def _release_sources(self) -> None:
+        """Close audio that neither the edit, its history nor the clipboard still plays."""
+        timelines = [self.timeline, self._saved, self._exported or (),
+                     *(timeline for timeline, _selection in (*self._undo, *self._redo))]
+        used = {self.recording.source} if self.recording is not None else set()
+        if self._clipboard is not None:
+            used.add(self._clipboard[0])
+            timelines.append(self._clipboard[1])
+        if self._trial is not None:
+            timelines.append(self._trial[1][0])
+        used.update(segment.source for timeline in timelines for segment in timeline)
+        for source in self._sources - used:
+            source.close()
+        self._sources &= used
+
+    # Effects ------------------------------------------------------------------
+
+    def _effect_forms(self) -> dict[str, Form]:
+        def effect(make: Callable[[dict], effects.Effect], *controls) -> Form:
+            return Form(controls, lambda values: self.apply_effect(make(values)),
+                        lambda values: self.preview_effect(make(values)))
+
+        return {
+            "구간 반복": Form((Slider("times", tr("모두 몇 번 재생"), 2, 50, 2),), lambda values: self.repeat(round(values["times"]))),
+            "무음 넣기": Form((Slider("seconds", tr("무음 길이 (초)"), .1, 60, 1, .1),), lambda values: self.insert_silence(values["seconds"])),
+            "이음매 부드럽게": Form((Slider("seconds", tr("겹치는 길이 (초)"), .01, 5, .1, .01),), lambda values: self.smooth(values["seconds"])),
+            "음량": effect(lambda v: effects.Gain(v["gain"]), Slider("gain", tr("음량 (dB)"), -30, 30, 3, .5)),
+            "이퀄라이저": effect(lambda v: effects.Equalizer(v["low"], v["mid"], v["high"]), Slider("low", tr("저음"), -15, 15, 0, .5),
+                            Slider("mid", tr("중음"), -15, 15, 0, .5), Slider("high", tr("고음"), -15, 15, 0, .5)),
+            "피치·속도": effect(lambda v: effects.Speed(v["pitch"], v["speed"]), Slider("pitch", tr("피치 (반음)"), -12, 12, 0, .5),
+                             Slider("speed", tr("속도 (%)"), 25, 400, 100)),
+            "노이즈 줄이기": effect(lambda v: effects.Denoise(v["reduction"]),
+                               Choice("reduction", ((10, tr("약하게")), (20, tr("보통")), (35, tr("강하게"))), 20)),
+            "에코·울림": effect(lambda v: effects.Echo(v["kind"], v["amount"]),
+                            Choice("kind", (("room", tr("방")), ("hall", tr("공연장")), ("cave", tr("동굴")), ("echo", tr("메아리")),
+                                            ("speaker", tr("안내 방송"))), "hall"), Slider("amount", tr("세기 (%)"), 5, 100, 35)),
+        }
+
+    def choose_effect(self, name: str) -> None:
+        """Open an effect's settings; choosing it again closes them."""
+        self._effect = "" if name == self._effect else name
+        for key, control in self._effect_buttons.items():
+            on = key == self._effect
+            control.configure(fg_color=ACCENT if on else "#e3eaf5", hover_color="#1d4ed8" if on else "#d4deed",
+                              text_color="white" if on else TEXT)
+        if self._effect:
+            self.effect_bar.show(self._effect, self._forms[self._effect])
+            self.effect_bar.grid()
+            if self._effect in SOUND:
+                self.workspace_status(tr("선택한 구간에 적용합니다. 선택이 없으면 음원 전체에 적용합니다."))
+        else:
+            self.effect_bar.grid_remove()
+        self.update_controls()
+
+    def _effect_range(self) -> tuple[int, int]:
+        first, last = self.view.selection
+        return (first, last) if last > first else (0, wave.length(self.timeline))
+
+    def repeat(self, times: int) -> None:
+        if self.recording is None or self.workspace.busy:
+            return
+        first, last = self._effect_range()
+        first, last = (wave.quiet_point(self.recording.pcm, self.timeline, frame) for frame in (first, last))
+        if first >= last:
+            return
+        if (wave.length(self.timeline) + (last - first) * (times - 1)) * 2 * self.recording.pcm.channels > 0xF0000000:
+            self.workspace_status(tr("음원이 너무 길어 저장할 수 없습니다."))
+            return
+        self._apply(wave.repeat(self.timeline, first, last, times), (first, first + (last - first) * times))
+        self.workspace_status(tr("구간을 {times}번 이어 붙였습니다. 이은 자리가 들리면 ‘이음매 부드럽게’를 적용하세요.", times=times))
+
+    def insert_silence(self, seconds: float) -> None:
+        if self.recording is None or self.workspace.busy:
+            return
+        frames = round(seconds * self.recording.pcm.rate)
+        position = wave.quiet_point(self.recording.pcm, self.timeline, self.view.selection[0])
+        self._apply(wave.insert(self.timeline, position, (wave.Segment(0, frames, True),)), (position, position + frames))
+
+    def smooth(self, seconds: float) -> None:
+        """Crossfade the joins in the selection, or all of them."""
+        if self.recording is None or self.workspace.busy:
+            return
+        first, last = self.view.selection
+        everywhere = first == last
+        positions = [mark for mark in wave.joins(self.timeline) if everywhere or first <= mark <= last]
+        if not positions:
+            self.workspace_status(tr("부드럽게 할 이음매(점선)가 없습니다."))
+            return
+        source, before, folder = self.recording.source, self.timeline, self._temporary().parent
+        frames = max(1, round(seconds * source.pcm.rate))
+        self._start_effect(lambda runner: effects.smooth(source, before, positions, frames, folder, runner), before,
+                           lambda timeline: self._apply(timeline, (first, first if everywhere else min(last, wave.length(timeline)))),
+                           tr("이음매를 부드럽게 잇는 중…"), lambda timeline: timeline)
+
+    def _start_effect(self, work, before: wave.Timeline, use, text: str, timeline_of) -> None:
+        """Run an effect off the Tk thread and adopt its audio only while the edit is unchanged."""
+        def adopt(result) -> None:
+            self._sources.update(segment.source for segment in timeline_of(result) if segment.source is not None)
+            if self.timeline == before and self.recording is not None:
+                use(result)
+            self._release_sources()
+
+        def discard(result) -> None:
+            for source in {segment.source for segment in timeline_of(result)} - self._sources - {None}:
+                source.close()
+
+        self.stop()
+        self.workspace.start(work, adopt, text, discard=discard)
+
+    def apply_effect(self, effect: effects.Effect) -> None:
+        if self.recording is None or self.workspace.busy:
+            return
+        first, last = self._effect_range()
+        chosen, whole = (effect, self.timeline, first, last), self.view.selection[0] == self.view.selection[1]
+        shown = lambda result: self._apply(result[0], (0, 0) if whole else result[1])
+        if self._trial is not None and self._trial[0] == chosen:
+            result = self._trial[1]
+            self.stop()
+            shown(result)
+            self._forget_trial()
+            return
+        self._forget_trial()
+        source, folder = self.recording.source, self._temporary().parent
+        self._start_effect(lambda runner: effects.apply(source, chosen[1], first, last, effect, folder, runner), chosen[1],
+                           shown, tr("효과를 적용하는 중…"), lambda result: result[0])
+
+    def preview_effect(self, effect: effects.Effect) -> None:
+        """Play the part with the effect, without changing the edit."""
+        if self.recording is None or self.workspace.busy:
+            return
+        first, last = self._effect_range()
+        chosen = effect, self.timeline, first, last
+        if self._trial is not None and self._trial[0] == chosen:
+            self._play_trial()
+            return
+        self.stop()
+        self._forget_trial()
+        source, sound = self.recording.source, self._temporary()
+
+        def work(runner) -> tuple[effects.Result, Path]:
+            timeline, selection = effects.apply(source, chosen[1], first, last, effect, sound.parent, runner)
+            try:
+                # Two more seconds let an echo ring and show how the next part follows.
+                end = min(wave.length(timeline), selection[1] + 2 * source.pcm.rate)
+                self._render(source.pcm, wave.crop(timeline, selection[0], end), sound, runner)
+            except BaseException:
+                for made in {segment.source for segment in timeline} - {segment.source for segment in chosen[1]} - {None}:
+                    made.close()
+                raise
+            return (timeline, selection), sound
+
+        def play(result) -> None:
+            self._trial = chosen, *result
+            self._play_trial()
+
+        self._start_effect(work, chosen[1], play, tr("효과를 미리 들을 준비를 하는 중…"), lambda result: result[0][0])
+
+    def _forget_trial(self) -> None:
+        if self._trial is not None:
+            path, self._trial = self._trial[2], None
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._release_sources()
+
+    def _play_trial(self) -> None:
+        (_effect, _timeline, first, last), (_result, selection), path = self._trial
+        self.stop()
+        # The playhead moves over the unchanged waveform at the effect's own speed.
+        self._play_origin, self._play_scale = first, (last - first) / max(1, selection[1] - selection[0])
+        self._play_end = wave.length(self.timeline)
+        self._start_player(path, 0, None)
+
     def undo(self) -> None:
         self._travel(self._undo, self._redo)
 
@@ -697,7 +972,8 @@ class CutEditor(ctk.CTkFrame):
             return None
         control = bool(event.state & 0x4)
         # Virtual key codes keep working while the Korean input method is on.
-        commands = {90: self.undo, 89: self.redo, 83: self.save, 65: self.select_all} if control else {
+        commands = {90: self.undo, 89: self.redo, 83: self.save, 65: self.select_all,
+                    67: self.copy, 88: self.cut_out, 86: self.paste} if control else {
             32: self.toggle, 46: self.delete, 36: lambda: self.view.set_selection(0, 0),
             35: lambda: self.view.set_selection(self.view.frames, self.view.frames)}
         command = commands.get(event.keycode)
@@ -721,7 +997,7 @@ class CutEditor(ctk.CTkFrame):
         """Play the selection, or everything from the cursor."""
         if self.recording is None or self.workspace.busy:
             return
-        if self.timeline == (wave.Segment(0, self.recording.pcm.frames),):
+        if self.timeline == self.recording.whole:
             self._play_file(self.recording.pcm.path)
         elif self._rendered is not None and self._rendered[0] == self.timeline:
             self._play_file(self._rendered[1])
@@ -760,15 +1036,18 @@ class CutEditor(ctk.CTkFrame):
         first, last = self.view.selection
         if first == last:
             first, last = (0 if first >= total else first), total
+        self._play_end, self._play_origin, self._play_scale = last, 0, 1.0
+        self._start_player(path, first / rate, None if last == total else last / rate)
+
+    def _start_player(self, path: Path, start: float, until: float | None) -> None:
         try:
             self._player.open(path)
-            self._player.seek(first / rate)
-            self._player.play(None if last == total else last / rate)
+            self._player.seek(start)
+            self._player.play(until)
         except AppError as exc:
             self._player.close()
             self.workspace.status_var.set(str(exc).splitlines()[0])
             self.workspace.on_error(str(exc))
-        self._play_end = last
         self.update_controls()
 
     def follow_playback(self) -> None:
@@ -783,8 +1062,10 @@ class CutEditor(ctk.CTkFrame):
         if finished:
             self.stop()
             return
-        self.time_var.set(format_position(position))
-        self.view.set_playhead(min(self._play_end, round(position * self.recording.pcm.rate)))
+        rate = self.recording.pcm.rate
+        frame = min(self._play_end, self._play_origin + round(position * self._play_scale * rate))
+        self.time_var.set(format_position(frame / rate))
+        self.view.set_playhead(frame)
 
     def stop(self) -> None:
         if self.playing:

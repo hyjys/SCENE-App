@@ -12,7 +12,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.1"
+VERSION = "1.2"
 RUNTIME_PACKAGES = (
     "customtkinter", "darkdetect", "packaging", "yt-dlp", "yt-dlp-ejs", "brotli", "certifi",
     "charset-normalizer", "idna", "mutagen", "pycryptodomex", "requests", "urllib3", "websockets",
@@ -173,7 +173,7 @@ def package_source() -> Path:
         "scene_audio.py", "scene_script.py", "scene_updates.py", "scene_settings.py",
         "scene_stage.py", "scene_web.py", "scene_projector.py", "scene_video.py",
         "scene_library.py", "scene_order.py", "scene_comments.py", "scene_waveform.py", "scene_loudness.py", "scene_cache.py", "scene_wave_view.py",
-        "scene_editor.py", "scene_leveler.py", "installer/sceneapp.iss",
+        "scene_editor.py", "scene_effects.py", "scene_effect_bar.py", "scene_mix.py", "scene_mixer.py", "scene_leveler.py", "installer/sceneapp.iss",
         "ui_theme.py", "ui_translations.py", "i18n.py", "build.ps1", "version_info.txt",
         "requirements-lock.txt", "LICENSE", "tools/package_variants.py",
         "vendor/ffmpeg.json", "tools/fetch_ffmpeg.py", "docs/FFMPEG-SOURCES.md", "vendor/runtime.json", "vendor/fluidsynth.json", "tools/fetch_fluidsynth.py",

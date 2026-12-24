@@ -26,7 +26,7 @@ def clear(directory: Path) -> None:
     """
     try:
         for output in directory.iterdir():
-            if re.fullmatch(r"[0-9a-f]{32,64}\.wav", output.name):
+            if re.fullmatch(r"[0-9a-f]{32,64}(\.[0-9]+)?\.wav", output.name):
                 try:
                     output.unlink()
                 except OSError:

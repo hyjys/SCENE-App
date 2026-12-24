@@ -17,7 +17,9 @@ SCENE 공연의 음원 준비·편집과 무대 진행을 위한 Windows 10/11 x
 | `scene_audio.py`, `scene_cache.py` | 음원·영상 트리, MCI 재생, 볼륨·페이드와 파일별 증폭 설정, 임시 PCM 캐시 폴더 |
 | `scene_library.py` | 큐 정렬, BGM·SFX 딱지, `.scene-audio.json`, 대본순 `.scene-order.json`, 원본을 보관하는 파일 교체·복원 |
 | `scene_order.py`, `scene_comments.py` | 대본순 목록(드래그·중복 항목), Word 댓글에서 음원을 찾아 대본순으로 채우기 |
-| `scene_editor.py`, `scene_wave_view.py`, `scene_waveform.py` | 편집 모드 화면과 작업 관리, 음파 표시, 비파괴 컷 편집 |
+| `scene_editor.py`, `scene_wave_view.py`, `scene_waveform.py` | 편집 모드 화면과 작업 관리, 음파·시간축 표시, 비파괴 컷 편집 |
+| `scene_effects.py`, `scene_effect_bar.py` | 구간 효과(FFmpeg)와 크로스페이드, 효과 설정 막대 |
+| `scene_mix.py`, `scene_mixer.py` | 멀티트랙 모델과 합성, 트랙 합치기 화면 |
 | `scene_leveler.py`, `scene_loudness.py` | 음파 크기 맞추기 화면, EBU R128 분석과 일괄 변환·되돌리기 |
 | `scene_script.py` | TXT/DOCX/PDF 대본 뷰어, 표시 저장과 GO 큐 |
 | `scene_web.py` | `tkwebview` 기반 WebView2, Runtime 검사, 브라우저 프로필과 네이티브 세션 정리 |
@@ -37,6 +39,9 @@ SCENE 공연의 음원 준비·편집과 무대 진행을 위한 Windows 10/11 x
 - Word 댓글은 `python-docx`로 읽기만 한다. 음원이 하나로 정해질 때만 자동 선택하고, 후보가 여럿이거나 없으면 사용자가 고르게 한다. 사용자가 만든 순서는 확인 없이 바꾸지 않는다.
 - `CTkLabel`에 건 `<Configure>`는 안쪽 글자 영역의 크기도 전달한다. 줄바꿈 폭은 `event.width`가 아니라 위젯의 `winfo_width()`로 정한다.
 - v0.8의 파일별 증폭은 음원 설정에서 0~1000%로 지정하며 기본 100%는 원본 음량이다. 원본을 보존하고 FFmpeg로 준비한 임시 PCM 재생 캐시에 적용한다. 일반 재생 볼륨과 페이드 시작·종료 볼륨은 0~100% 범위를 유지한다. 캐시는 경로·원본 변경 여부·증폭값을 구분하고, 준비 중인 재생 요청도 해당 증폭값과 일치해야 한다. 기존 설정에 증폭값이 없으면 기본값을 사용한다.
+- 1곡 반복(`loop`)과 무음 건너뛰기(`skip_silence`)는 `Rendition`으로 구분한 임시 PCM에만 적용한다. MCI의 `repeat`은 처음으로 돌아갈 때 약 0.1초 쉬고 재생 중 `play … to`는 소리를 끊으므로, 반복은 한 파일에 여러 바퀴를 이어 담고(`loop_passes`) 바퀴 끝의 처리는 `AudioTransport._pass_tick`이 맡는다. 위치와 길이는 항상 한 바퀴 기준이다. `loop`는 볼륨 기본값 초기화와 별개로 유지하고, `skip_silence`가 없는 음원은 앱 설정을 따른다.
+- 편집 구간(`Segment`)은 원본이나 효과 결과(`Source`)를 가리킨다. 효과는 새 `Source`를 만들고 원본 PCM을 바꾸지 않는다. 쓰지 않는 `Source`는 실행 취소 기록과 클립보드까지 확인한 뒤 닫는다. 길이가 같은 효과는 앞뒤 소리와 10ms 겹쳐 이음매를 만들지 않는다. `afftdn`은 25ms 늦고 `afir`는 울림만 돌려주므로 원음을 따로 섞는다.
+- 트랙 합치기는 44.1kHz 스테레오로 읽어 합치고 원본을 바꾸지 않는다. 작업은 폴더를 바꿔도 유지하며 앱을 닫을 때 저장 여부를 묻는다.
 - 편집 모드의 결과는 `backend.mp3_command`로 만든 준비 모드와 같은 MP3 VBR 2다. 파일을 바꿀 때는 `scene_library.replace_media`로 원본을 같은 폴더의 `.scene-originals`에 옮기고 설정 항목을 이어 준다. 이 폴더는 목록에서 제외하고 자동으로 지우지 않는다. 컷 편집은 저장 전까지 원본을 바꾸지 않으며, 열었던 원본이 바뀌었으면 교체를 거부한다.
 - 음파 크기 맞추기는 같은 딱지끼리만 하고, 하나라도 실패·취소되면 전체를 되돌린다. 변환한 파일의 증폭은 소리에 반영했으므로 100%로 되돌린다. 교체 중에는 모드 전환과 종료를 막거나 끝날 때까지 기다린다.
 - 딱지는 `sfx`·`se` 파일명, 효과음 폴더, `bgm` 파일명 순으로 자동 구분하고, 직접 지정한 값은 `.scene-audio.json`의 `category`에 둔다. BGM은 파랑, SFX는 주황을 모든 화면에서 같게 쓴다.
@@ -74,6 +79,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -BuildInstaller 
 
 - `-BuildInstaller`에는 Inno Setup 7 이상이 필요하며 `-InnoCompiler`로 `ISCC.exe`를 지정할 수 있다. `installer/sceneapp.iss`의 기존 AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, 사용자별 기본 설치, `lzma2/ultra64`, solid 압축, 별도 LZMA 프로세스와 블록 스레드 4개를 유지한다.
 - 업데이터는 `hyjys/SCENE-App`의 숫자 버전 정식 릴리스와 `sceneapp-{version}-windows-x64.exe`, `sceneapp-{version}-windows-x64-setup.exe`를 인식한다. 공식 자산 URL, 크기, 제공된 SHA-256 검사를 유지한다. 설치는 준비 모드에서 사용자가 명시적으로 시작한다.
-- 버전을 올릴 때 `ui_theme.py`, `version_info.txt`, `installer/sceneapp.iss`, `tools/package_variants.py`, `tools/package_dependency_sources.py`, `tools/verify_releases.py`와 배포 문서를 함께 확인한다. `rg -n '1\.1'`으로 버전이 고정된 아카이브 이름, 내부 경로, manifest 검증과 대응 소스 링크를 찾는다. Windows 버전 리소스의 숫자와 문자열 버전도 함께 확인한다.
+- 버전을 올릴 때 `ui_theme.py`, `version_info.txt`, `installer/sceneapp.iss`, `tools/package_variants.py`, `tools/package_dependency_sources.py`, `tools/verify_releases.py`와 배포 문서를 함께 확인한다. `rg -n '1\.2'`로 버전이 고정된 아카이브 이름, 내부 경로, manifest 검증과 대응 소스 링크를 찾는다. Windows 버전 리소스의 숫자와 문자열 버전도 함께 확인한다.
 - `.github/workflows/build.yml`은 수동으로 빌드·검증하고 Actions 아티팩트를 올린다. 릴리스에는 설치 EXE, `scene-app.zip`, `SCENE-App-v<버전>-source.zip`, `third-party-python-sources-v<버전>.zip`, `third-party-midi-sources-v<버전>.zip`과 FFmpeg 대응 소스 `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`를 함께 제공한다. 개별 `.sha256`과 릴리스 검증 JSON을 확인한다.
 - 프로젝트 코드는 v1.1부터 PyMuPDF/MuPDF에 맞춘 AGPL-3.0-or-later다. PyMuPDF/MuPDF의 AGPLv3, FFmpeg의 GPL-2.0-or-later, FluidSynth의 LGPL-2.1-or-later, FluidR3 사운드폰트 및 각 구성요소의 라이선스·대응 소스 안내를 유지한다.
