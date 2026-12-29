@@ -310,13 +310,13 @@ def pack() -> None:
 
 
 def find_inno() -> Path:
-    candidates = [shutil.which("ISCC.exe")] + [
+    candidates = [
         Path(os.environ[name]) / folder / "ISCC.exe" for name, folder in (
             ("ProgramFiles(x86)", "Inno Setup 7"), ("ProgramFiles", "Inno Setup 7"), ("LOCALAPPDATA", "Programs/Inno Setup 7"))
-        if name in os.environ]
+        if name in os.environ] + [shutil.which("ISCC.exe")]  # The search path may hold version 6.
     found = next((Path(path) for path in candidates if path and Path(path).is_file()), None)
     if found is None:
-        raise FileNotFoundError("Inno Setup 7 이상을 설치하거나 --inno로 ISCC.exe 경로를 지정해 주세요. ZIP 빌드는 완료되었습니다.")
+        raise FileNotFoundError("Inno Setup 7 이상을 설치하거나 --inno로 ISCC.exe 경로를 지정해 주세요.")
     return found
 
 
@@ -332,14 +332,15 @@ def main() -> None:
     parser.add_argument("--inno", type=Path, help="path of ISCC.exe")
     parser.add_argument("--skip-compile", action="store_true", help="pack the previous Nuitka result again")
     args = parser.parse_args()
+    inno = (args.inno or find_inno()) if args.installer else None  # Missing tools stop the build before it compiles.
     for name in PROGRAMS:
         fetch_vendor.fetch(name)
     if not args.skip_compile:
         compile_app()
     dress()
     pack()
-    if args.installer:
-        build_installer(args.inno or find_inno())
+    if inno:
+        build_installer(inno)
 
 
 if __name__ == "__main__":
