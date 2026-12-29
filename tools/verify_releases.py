@@ -14,6 +14,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -25,11 +26,11 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
-from release import ARCHIVE, BUILD, DIST, MACOS, ROOT, STAGE, VERSION, WINDOWS, app_sources, digest
+from release import APPIMAGE, ARCHIVE, BUILD, DIST, LINUX, MACOS, ROOT, STAGE, VERSION, WINDOWS, app_sources, digest
 
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-RETIRED = ("tkinter", "customtkinter", "tkwebview", "_tk", "tcl", "webenginecore", "webengineprocess", "yt-dlp.exe")
+RETIRED = ("tkinter", "customtkinter", "tkwebview", "_tk", "tcl", "yt-dlp.exe")
 
 
 def require(condition: bool, message: str) -> None:
@@ -105,10 +106,27 @@ def verify_archive(app_root: Path) -> dict:
         if name not in signed:
             require(path.stat().st_size == expected["bytes"] and digest(path) == expected["sha256"], f"File differs from the manifest: {path}")
     present = [path.relative_to(app_root).as_posix() for path in app_root.rglob("*") if path.is_file()]
-    retired = [name for name in present if Path(name).name.lower().startswith(RETIRED) or "webengine" in Path(name).name.lower()]
+    chromium = [name for name in present if "webengine" in Path(name).name.lower() and not name.startswith("licenses/")]
+    retired = [name for name in present if Path(name).name.lower().startswith(RETIRED)] + ([] if LINUX else chromium)
     require(not retired, f"Retired or forbidden components are included: {retired}")
+    if LINUX:
+        for part in ("QtWebEngineProcess", "libQt6WebEngineCore.so.6", "qtwebengine_resources.pak", "ko.pak", "icudtl.dat"):
+            require(any(Path(name).name == part for name in present), f"Part of Qt WebEngine is missing: {part}")
     return {"archive": str(ARCHIVE), "bytes": ARCHIVE.stat().st_size, "sha256": digest(ARCHIVE), "files": len(present),
             "unpacked_bytes": sum((app_root / name).stat().st_size for name in present), "manifest": manifest}
+
+
+def verify_icon(app_root: Path, manifest: dict) -> None:
+    if WINDOWS:
+        import ctypes
+        count = ctypes.windll.shell32.ExtractIconExW(str(app_root / manifest["executable"]), -1, None, None, 0)
+        require(count > 0, "The program has no icon")
+    elif MACOS:
+        information = plistlib.loads((app_root / "Contents" / "Info.plist").read_bytes())
+        name = information.get("CFBundleIconFile", "")
+        require(bool(name) and any((app_root / "Contents" / "Resources").glob(name + "*")), f"The bundle has no icon: {name}")
+    else:
+        require("scene-app.png" in manifest["files"], "The icon is missing")
 
 
 def check_app(app_root: Path, manifest: dict, arguments: list[str], report_path: Path, environment: dict[str, str]) -> dict:
@@ -124,7 +142,7 @@ def check_app(app_root: Path, manifest: dict, arguments: list[str], report_path:
         dependencies = manifest["dependencies"]
         require(report["modes_available"] and report["pdf_available"], "Part of the interface is missing")
         require(report["pyside"] == dependencies["pyside6-essentials"], "Unexpected Qt for Python version")
-        require(report["web_embedded"] is not True or report["web_javascript"] is True, "The system's web view did not run JavaScript")
+        require(report["web_javascript"] is True, "The web view did not run JavaScript")
         require(report["python_api"] == "YoutubeDL" and report["yt_dlp"] == dependencies["yt-dlp"], "Unexpected yt-dlp")
         require(Path(report["runtime"]).resolve().is_relative_to(app_root.resolve()), "The bundled Deno was not used")
     return report
@@ -216,6 +234,25 @@ def verify_installer(previous: Path, manifest: dict, work_dir: Path, environment
     return {"previous": previous.name, "installer": setup.name, "sha256": digest(setup), "left_from_previous": left, "self_test": tested}
 
 
+def verify_appimage(manifest: dict, work_dir: Path, environment: dict[str, str]) -> dict:
+    """Compare the files inside the AppImage and start it. Containers cannot mount it; it unpacks itself here."""
+    require(digest(APPIMAGE) == APPIMAGE.with_name(APPIMAGE.name + ".sha256").read_text(encoding="ascii").split()[0], "AppImage SHA-256 mismatch")
+    folder = work_dir / "appimage"
+    folder.mkdir()
+    run([str(APPIMAGE), "--appimage-extract"], cwd=folder, environment=environment)
+    inside = folder / "squashfs-root"
+    for name, expected in manifest["files"].items():
+        require(digest(inside / name) == expected["sha256"], f"The AppImage differs from the archive: {name}")
+    require((inside / "AppRun").resolve() == (inside / manifest["executable"]).resolve(), "AppRun does not start the program")
+    path = folder / "report.json"
+    result = run([str(APPIMAGE), "--appimage-extract-and-run", "--self-test-language", "ko", "--self-test", str(path)],
+                 cwd=folder, environment=environment, check=False)
+    require(path.is_file(), f"The AppImage wrote no report ({result.returncode}):\n{result.stdout}\n{result.stderr}")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    require(result.returncode == 0 and report["ok"] and report["web_javascript"], f"AppImage self-test failed:\n{report.get('error', result.stderr)}")
+    return {"file": APPIMAGE.name, "bytes": APPIMAGE.stat().st_size, "sha256": digest(APPIMAGE), "self_test": report}
+
+
 def verify_source_archive() -> dict | None:
     path = DIST / f"SCENE-App-v{VERSION}-source.zip"
     if not path.is_file():
@@ -243,6 +280,7 @@ def main() -> None:
         app_root = unpack(work_dir)
         report["archive"] = verify_archive(app_root)
         manifest = report["archive"]["manifest"]
+        verify_icon(app_root, manifest)
         for language in ("ko", "en"):
             tested = check_app(app_root, manifest, ["--self-test-language", language, "--self-test"], work_dir / f"self-test-{language}.json", environment)
             require(tested["language"] == language, f"The self-test did not use {language}")
@@ -250,6 +288,9 @@ def main() -> None:
         print("Verified: archive, interface in both languages, web view, Deno, yt-dlp, FFmpeg and FluidSynth", flush=True)
         report["workflows"] = verify_workflows(app_root, manifest, work_dir, environment)
         print("Verified: highest-bitrate download and local audio/MIDI conversion", flush=True)
+        if LINUX:
+            report["appimage"] = verify_appimage(manifest, work_dir, environment)
+            print("Verified: AppImage contents and start", flush=True)
         if args.upgrade_from:
             report["installer"] = verify_installer(args.upgrade_from.resolve(), manifest, work_dir, environment)
             print("Verified: upgrade, installed program and removal. Left from the previous version:", report["installer"]["left_from_previous"], flush=True)

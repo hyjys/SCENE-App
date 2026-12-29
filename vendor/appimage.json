@@ -1,0 +1,8 @@
+{
+  "name": "AppImage type2-runtime",
+  "version": "20251108",
+  "license": "MIT; statically linked libfuse: LGPL-2.1",
+  "url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+  "bytes": 944632,
+  "sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+}

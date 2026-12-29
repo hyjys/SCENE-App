@@ -802,7 +802,8 @@ def _test_components(app: SceneApp, report: dict[str, object]) -> None:
     import yt_dlp
     import yt_dlp_ejs
     from backend import _js_runtime_args, tool_path
-    from scene_web import EMBEDDED, create_browser, webview2_runtime_version
+    from scene_gpu import best_encoder, gpus
+    from scene_web import create_browser, webview2_runtime_version
 
     report.update(qt=qVersion(), pyside=PySide6.__version__, qt_platform=QApplication.platformName())
     for mode in (EDIT, STAGE):  # Every module of the interface is really loaded.
@@ -812,34 +813,32 @@ def _test_components(app: SceneApp, report: dict[str, object]) -> None:
     report["modes_available"] = True
     report["audio_outputs"] = len(QMediaDevices.audioOutputs())
     report["pdf_available"] = bool(pymupdf.VersionBind)
-    report["web_embedded"], report["webview2_runtime"] = EMBEDDED, webview2_runtime_version()
-    chromium = [path.name for path in app_dir().rglob("*") if "webenginecore" in path.name.lower()]
-    if chromium and COMPILED:
-        raise RuntimeError(f"Chromium must not be distributed: {chromium}")
-    if EMBEDDED:
-        holder = QWidget()
-        browser = create_browser(holder)
-        arrange(QVBoxLayout(holder), browser.widget)
-        holder.resize(320, 240)
-        holder.show()
-        try:
-            answers: list[object] = []
-            browser.view.loadHtml('<p id="check">before</p><script>document.getElementById("check").textContent = "JS works";</script>')
+    report["webview2_runtime"] = webview2_runtime_version()
+    holder = QWidget()
+    browser = create_browser(holder)
+    report["web_engine"] = type(browser).__name__
+    arrange(QVBoxLayout(holder), browser.widget)
+    holder.resize(320, 240)
+    holder.show()
+    try:
+        answers: list[object] = []
+        browser.show_html('<p id="check">before</p><script>document.getElementById("check").textContent = "JS works";</script>')
 
-            def answered() -> bool:
-                if not answers and not browser.view.isLoading():
-                    browser.view.runJavaScript('document.getElementById("check").textContent + " " + 6 * 7', answers.append)
-                    _wait(lambda: bool(answers), .3)
-                    if answers and answers[0] != "JS works 42":
-                        answers.clear()
-                return bool(answers)
+        def answered() -> bool:
+            if not answers and not browser.loading():
+                browser.evaluate('document.getElementById("check").textContent + " " + 6 * 7', answers.append)
+                _wait(lambda: bool(answers), .3)
+                if answers and answers[0] != "JS works 42":
+                    answers.clear()
+            return bool(answers)
 
-            report["web_javascript"] = _wait(answered, 20)
-            if not report["web_javascript"]:
-                raise RuntimeError("JavaScript in the system's web view failed.")
-        finally:
-            browser.dispose()
-            holder.close()
+        report["web_javascript"] = _wait(answered, 30)
+        if not report["web_javascript"]:
+            raise RuntimeError("JavaScript in the web view failed.")
+    finally:
+        browser.dispose()
+        holder.close()
+    report["gpus"], report["video_encoder"] = [gpu.name for gpu in gpus()], best_encoder().encoder
     runner = ProcessRunner(lambda _event, _payload: None)
     runtime_name, runtime_path = _js_runtime_args()[-1].split(":", 1)
     if runtime_name != "deno":

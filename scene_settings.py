@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from i18n import tr
-from scene_platform import MACOS, user_folder
+from scene_platform import MACOS, WINDOWS, user_folder
 
 DEFAULTS = {
     "audio_source": "local", "script_source": "local",
@@ -15,7 +15,7 @@ DEFAULTS = {
     "default_volume": 100, "fade_in_seconds": 3.0,
     "fade_in_from": 0, "fade_in_to": 100,
     "fade_out_seconds": 3.0, "fade_out_from": 100, "fade_out_to": 0,
-    "video_encoder": "libx264", "video_preset": "veryslow",
+    "video_encoder": "auto", "video_preset": "veryslow",
     "check_updates": True, "skip_silence": False,
 }
 # Field names used by the settings window and by its validation messages.
@@ -28,9 +28,10 @@ LABELS = {
     "fade_out_from": "페이드아웃 시작 (%)", "fade_out_to": "페이드아웃 끝 (%)",
     "video_encoder": "영상 인코더", "video_preset": "영상 속도 프리셋",
 }
-ENCODERS = ("libx264", "h264_amf", "h264_nvenc", "h264_qsv", "h264_videotoolbox")
+ENCODERS = ("auto", "libx264", "h264_amf", "h264_nvenc", "h264_qsv", "h264_vaapi", "h264_videotoolbox")
 # What this system's FFmpeg can use, for the settings window.
-OFFERED_ENCODERS = ("libx264", "h264_videotoolbox") if MACOS else ENCODERS[:4]
+OFFERED_ENCODERS = ("auto", "libx264", "h264_videotoolbox") if MACOS else ENCODERS[:5] if WINDOWS else ENCODERS[:6]
+FORMAT = 2  # Files without it come from versions before 2.0.
 PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 
 
@@ -86,7 +87,11 @@ def atomic_write_json(destination: Path, payload: object) -> None:
 def load_settings(path: Path | None = None) -> dict:
     try:
         data = json.loads((path or settings_path()).read_text(encoding="utf-8"))
-        return validate_settings(data) if isinstance(data, dict) else dict(DEFAULTS)
+        if not isinstance(data, dict):
+            return dict(DEFAULTS)
+        if data.get("format", 1) < 2 and (data.get("video_encoder"), data.get("video_preset")) == ("libx264", "veryslow"):
+            data["video_encoder"] = "auto"  # The former default, which every saved file contains, chosen or not.
+        return validate_settings(data)
     except (OSError, ValueError, TypeError):
         return dict(DEFAULTS)
 
@@ -95,5 +100,5 @@ def save_settings(values: dict, path: Path | None = None) -> dict:
     validated = validate_settings(values)
     destination = path or settings_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(destination, validated)
+    atomic_write_json(destination, validated | {"format": FORMAT})
     return validated

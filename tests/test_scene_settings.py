@@ -16,6 +16,15 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(load_settings(path),values)
             self.assertEqual(list(path.parent.iterdir()),[path])
 
+    def test_the_former_default_encoder_of_older_versions_becomes_automatic_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            for encoder, preset, expected in (("libx264", "veryslow", "auto"), ("libx264", "fast", "libx264"), ("h264_nvenc", "veryslow", "h264_nvenc")):
+                path.write_text(json.dumps(dict(DEFAULTS, video_encoder=encoder, video_preset=preset)), encoding="utf-8")
+                self.assertEqual(load_settings(path)["video_encoder"], expected)
+            save_settings(dict(DEFAULTS, video_encoder="libx264"), path)  # Chosen in this version.
+            self.assertEqual(load_settings(path)["video_encoder"], "libx264")
+
     def test_rejects_nan_infinity_ranges_and_unsupported_encoders(self):
         for key,value in (("default_volume",101),("fade_in_seconds",-1),("fade_in_seconds",float("nan")),
                           ("fade_out_from",float("inf")),("audio_source","bad"),("video_encoder","bad")):

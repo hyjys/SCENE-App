@@ -38,7 +38,10 @@ def asset_names(version: str) -> tuple[str, ...]:
     """The release files for this system, the preferred one first."""
     if WINDOWS:
         return f"sceneapp-{version}-windows-x64.exe", f"sceneapp-{version}-windows-x64-setup.exe"
-    return (f"sceneapp-{version}-macos-arm64.dmg" if MACOS else f"sceneapp-{version}-linux-x86_64.tar.xz",)
+    if MACOS:
+        return (f"sceneapp-{version}-macos-arm64.dmg",)
+    archive, image = f"sceneapp-{version}-linux-x86_64.tar.xz", f"sceneapp-{version}-linux-x86_64.AppImage"
+    return (image, archive) if os.environ.get("APPIMAGE") else (archive, image)  # Set by a running AppImage.
 
 
 class UpdateError(Exception):

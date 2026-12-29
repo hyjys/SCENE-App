@@ -23,6 +23,9 @@ EXECUTABLE = (STAGE / "Contents" / "MacOS" if MACOS else STAGE) / ("sceneapp" + 
 # The main download. Its name is what scene_updates looks for on macOS and Linux.
 ARCHIVE = DIST / ("scene-app.zip" if WINDOWS else f"sceneapp-{VERSION}-macos-arm64.dmg" if MACOS else
                   f"sceneapp-{VERSION}-linux-x86_64.tar.xz")
+# Linux gets this too: one file that runs without unpacking.
+APPIMAGE = DIST / f"sceneapp-{VERSION}-linux-x86_64.AppImage"
+LINUX = not (WINDOWS or MACOS)
 
 
 def digest(path: Path) -> str:

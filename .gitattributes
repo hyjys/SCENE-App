@@ -11,3 +11,8 @@ assets/fonts/OFL.txt -text -whitespace
 .python-version text eol=lf
 .gitignore text eol=lf
 .gitattributes text eol=lf
+*.desktop text eol=lf
+*.apparmor text eol=lf
+*.png binary
+*.ico binary
+*.icns binary

@@ -1,18 +1,23 @@
 name: Build SCENE App
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Build only Linux
+        type: boolean
+        default: false
 jobs:
   build:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os || (matrix.name == 'windows-x64' && 'windows-latest' || 'macos-latest') }}
     # AlmaLinux 9 has glibc 2.34, the oldest that Qt for Python supports.
     container: ${{ matrix.container }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        name: ${{ fromJSON(inputs.linux_only && '["linux-x86_64"]' || '["windows-x64", "macos-arm64", "linux-x86_64"]') }}
         include:
-          - { name: windows-x64, os: windows-latest }
-          - { name: macos-arm64, os: macos-latest }
           - { name: linux-x86_64, os: ubuntu-latest, container: quay.io/pypa/manylinux_2_34_x86_64 }
     env:
       PYTHONUTF8: "1"
@@ -38,6 +43,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # The container runs as root, for whom Chromium has no sandbox. The job "appimage" tests with it.
+          QTWEBENGINE_DISABLE_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             gh release download v1.2 --pattern '*-setup.exe' --dir build/previous
@@ -52,6 +59,31 @@ jobs:
           path: |
             dist/*
             build/release-verification.json
+  appimage:
+    # An ordinary account on an ordinary desktop system, with nothing of the build container.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with: { name: scene-app-linux-x86_64 }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb fuse3 libegl1 libgl1 libxcb-cursor0 libnss3 libasound2t64
+          image=$(ls dist/*.AppImage)
+          chmod +x "$image"
+          test_app() { local status=0; rm -f report.json; timeout 180 xvfb-run -a "$image" --self-test "$PWD/report.json" || status=$?; cat report.json; return ${status:-0}; }
+          echo "::group::Restricted user namespaces: SCENE explains it and does not crash"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          if test_app; then echo "The sandbox was expected to be blocked"; exit 1; fi
+          grep -q "Linux" report.json
+          echo "::endgroup::"
+          echo "::group::Allowed with the AppArmor profile"
+          sudo install -m 644 installer/scene-app.apparmor /etc/apparmor.d/scene-app
+          sudo apparmor_parser -r /etc/apparmor.d/scene-app
+          test_app
+          echo "::endgroup::"
   sources:
     runs-on: ubuntu-latest
     timeout-minutes: 30

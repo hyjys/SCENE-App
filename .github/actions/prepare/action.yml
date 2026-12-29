@@ -11,6 +11,7 @@ runs:
         alsa-lib dbus-libs fontconfig freetype glib2 libICE libSM libX11-xcb libdrm libwayland-client libwayland-cursor
         libwayland-egl libva libxkbcommon libxkbcommon-x11 mesa-libEGL mesa-libGL mesa-libgbm nss patchelf procps-ng pulseaudio-libs
         xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm xorg-x11-server-Xvfb
+        libXcomposite libXdamage libXfixes libXi libXrandr libXrender libXtst libxkbfile libxshmfence nspr squashfs-tools
     - uses: astral-sh/setup-uv@v10.4.2
       with:
         enable-cache: true

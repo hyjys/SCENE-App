@@ -7,6 +7,7 @@ import tempfile
 import backend
 from i18n import tr
 from scene_backend import scene_output_name, is_midi_source, _select_audio, _positive_number
+from scene_gpu import AUTO, SOFTWARE, Choice, best_encoder, encoder_arguments
 from scene_settings import validate_settings
 
 
@@ -17,31 +18,44 @@ def _options(settings: dict) -> dict:
         raise backend.AppError(tr("영상 설정을 확인하세요.\n{error}", error=exc)) from exc
 
 
-def video_command(source: Path, audio: Path | None, output: Path, settings: dict) -> list[str]:
+def video_command(source: Path, audio: Path | None, output: Path, settings: dict, node: str = "") -> list[str]:
     options = _options(settings)
     encoder = options["video_encoder"]
-    preset = options["video_preset"]
+    if encoder == AUTO:
+        encoder, node = (choice := best_encoder()).encoder, choice.node
+    before, picture = encoder_arguments(encoder, options["video_preset"], node)
     cmd = [str(backend._executable("ffmpeg")), "-hide_banner", "-loglevel", "warning",
-           "-nostdin", "-n", "-nostats", "-progress", "pipe:1", "-i", str(source)]
+           "-nostdin", "-n", "-nostats", "-progress", "pipe:1", *before, "-i", str(source)]
     if audio:
         cmd += ["-i", str(audio)]
-    cmd += ["-map", "0:v:0", "-map", "1:a:0" if audio else "0:a:0?",
-            "-c:v", encoder]
-    if encoder == "libx264":
-        cmd += ["-preset", preset, "-crf", "20"]
-    elif encoder == "h264_nvenc":
-        # p7 is NVENC's highest quality preset; names from x264 do not apply.
-        cmd += ["-preset", "p7" if preset in {"slow", "slower", "veryslow"} else "p4", "-cq", "20", "-b:v", "0"]
-    elif encoder == "h264_amf":
-        # Constant QP works on every AMF generation; VBAQ cannot be combined with it.
-        cmd += ["-quality", "quality" if preset in {"slow", "slower", "veryslow"} else "balanced",
-                "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-qp_b", "20", "-vbaq", "0"]
-    elif encoder == "h264_videotoolbox":
-        cmd += ["-q:v", "70" if preset in {"slow", "slower", "veryslow"} else "60"]
-    else:
-        cmd += ["-preset", "veryslow" if preset in {"slower", "veryslow"} else "medium", "-global_quality", "20"]
-    return cmd + ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
+    return cmd + ["-map", "0:v:0", "-map", "1:a:0" if audio else "0:a:0?", *picture,
                   "-c:a", "libmp3lame", "-q:a", "2", "-movflags", "+faststart", str(output)]
+
+
+def _encode(source: Path, audio: Path | None, output: Path, settings: dict, runner: backend.ProcessRunner, work: Path) -> None:
+    """Convert with the chosen encoder, or with the GPU and, if that fails, the processor."""
+    def convert(choice: Choice) -> None:
+        runner.emit("log", tr("FFmpeg: {encoder} / {preset} + libmp3lame VBR 2 · 원본 파일 보존",
+                              encoder=choice.encoder, preset=settings["video_preset"]))
+        runner.run(video_command(source, audio, output, settings | {"video_encoder": choice.encoder}, choice.node), cwd=work)
+
+    if settings["video_encoder"] != AUTO:
+        return convert(Choice(settings["video_encoder"]))
+    choice = best_encoder()
+    runner.check_cancelled()
+    if choice.encoder == SOFTWARE:
+        runner.emit("log", tr("사용할 수 있는 GPU 인코더가 없어 libx264로 변환합니다."))
+        return convert(choice)
+    runner.emit("log", tr("GPU 인코딩: {gpu}", gpu=choice.gpu))
+    try:
+        convert(choice)
+    except backend.Cancelled:
+        raise
+    except backend.AppError as exc:  # For example a picture larger than the GPU accepts.
+        runner.check_cancelled()
+        output.unlink(missing_ok=True)
+        runner.emit("log", tr("GPU 인코딩에 실패해 libx264로 다시 변환합니다.\n{error}", error=exc))
+        convert(Choice(SOFTWARE))
 
 
 def _produce(number, title, runner, settings, get_sources, category) -> Path:
@@ -58,9 +72,7 @@ def _produce(number, title, runner, settings, get_sources, category) -> Path:
         output = work / "converted.mp4"
         runner.emit("status", tr("프로젝터용 H.264 / MP3 영상 변환 중…"))
         runner.emit("progress", None)
-        runner.emit("log", tr("FFmpeg: {encoder} / {preset} + libmp3lame VBR 2 · 원본 파일 보존",
-                              encoder=settings["video_encoder"], preset=settings["video_preset"]))
-        runner.run(video_command(source, audio, output, settings), cwd=work)
+        _encode(source, audio, output, settings, runner, work)
         if not output.is_file() or not output.stat().st_size:
             raise backend.AppError(tr("FFmpeg가 영상 파일을 만들지 못했습니다."))
         runner.check_cancelled()
@@ -92,8 +104,8 @@ def _produce(number, title, runner, settings, get_sources, category) -> Path:
                     backend._cleanup_work_dir(work, folder)
                 except (OSError, backend.AppError):
                     detail += tr("\n임시 폴더 정리가 필요합니다: {directory}", directory=work)
-        if settings.get("video_encoder", "libx264") != "libx264":
-            detail += tr("\nGPU 인코더를 사용할 수 없다면 앱 설정에서 libx264를 선택하세요.")
+        if settings["video_encoder"] not in {AUTO, SOFTWARE}:
+            detail += tr("\nGPU 인코더를 사용할 수 없다면 앱 설정에서 auto를 선택하세요.")
         raise type(exc)(detail) from exc
     finally:
         runner.progress_duration = None

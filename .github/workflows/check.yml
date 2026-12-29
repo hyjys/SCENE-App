@@ -23,3 +23,8 @@ jobs:
       - run: uv run --no-sync python -X faulthandler -m unittest discover -s tests -v
         env:
           PYTHONUTF8: "1"
+      - name: Start the app and open a web page
+        if: runner.os == 'Linux'
+        shell: bash
+        env: { QTWEBENGINE_DISABLE_SANDBOX: "1" }  # The container runs as root.
+        run: xvfb-run -a uv run --no-sync scene_app.py --self-test report.json || status=$?; cat report.json; exit ${status:-0}

@@ -7,10 +7,12 @@ license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = "==3.15.*"
 # Qt comes from the Essentials and Addons wheels. The "pyside6" package would also
-# install PySide6-WebEngine, which is Chromium and must never be shipped.
+# install PySide6-WebEngine, which is Chromium: only Linux, which has no web view of
+# its own that Qt could use, needs and gets it.
 dependencies = [
     "pyside6-essentials==6.12.1",
     "pyside6-addons==6.12.1",
+    "pyside6-webengine==6.12.1.140 ; sys_platform == 'linux'",
     "yt-dlp[default]==2026.12.12",
     "python-docx==1.2.0",
     "pymupdf==1.28.2",

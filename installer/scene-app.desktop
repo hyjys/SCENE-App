@@ -4,5 +4,6 @@ Name=SCENE App
 Comment=Sound preparation, editing and stage control
 Comment[ko]=공연 음원 준비·편집과 무대 진행
 Exec=sceneapp
+Icon=scene-app
 Terminal=false
 Categories=AudioVideo;Audio;

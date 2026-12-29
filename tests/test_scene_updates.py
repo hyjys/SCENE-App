@@ -56,6 +56,10 @@ class WindowsCase(unittest.TestCase):
 
 
 class OtherSystemTests(unittest.TestCase):
+    def test_a_running_appimage_is_offered_an_appimage(self):
+        with patch.multiple(updates, WINDOWS=False, MACOS=False), patch.dict(updates.os.environ, {"APPIMAGE": "/home/op/sceneapp.AppImage"}):
+            self.assertEqual(updates.asset_names("2.1")[0], "sceneapp-2.1-linux-x86_64.AppImage")
+
     def test_each_system_is_offered_its_own_file_and_never_an_installer(self):
         for macos, name in ((True, "sceneapp-2.1-macos-arm64.dmg"), (False, "sceneapp-2.1-linux-x86_64.tar.xz")):
             with self.subTest(macos=macos), patch.object(updates, "WINDOWS", False), patch.object(updates, "MACOS", macos):

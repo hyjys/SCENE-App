@@ -190,6 +190,17 @@ wheels = [
 ]
 
 [[package]]
+name = "pyside6-webengine"
+version = "6.12.1.140"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyside6-addons" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e0/7b/73f8ff53d41a89348ab63a83699662bda365810c3fe975f8169e4a255cfb/pyside6_webengine-6.12.1.140-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:f45705ea632c2d54fab512cb158b98e33a6fa7c682c31b5680191c3d67507572", size = 117038031, upload-time = "2026-12-01T07:39:53.951Z" },
+]
+
+[[package]]
 name = "python-docx"
 version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
@@ -225,6 +236,7 @@ dependencies = [
     { name = "pymupdf" },
     { name = "pyside6-addons" },
     { name = "pyside6-essentials" },
+    { name = "pyside6-webengine", marker = "sys_platform == 'linux'" },
     { name = "python-docx" },
     { name = "yt-dlp", extra = ["default"] },
 ]
@@ -239,6 +251,7 @@ requires-dist = [
     { name = "pymupdf", specifier = "==1.28.2" },
     { name = "pyside6-addons", specifier = "==6.12.1" },
     { name = "pyside6-essentials", specifier = "==6.12.1" },
+    { name = "pyside6-webengine", marker = "sys_platform == 'linux'", specifier = "==6.12.1.140" },
     { name = "python-docx", specifier = "==1.2.0" },
     { name = "yt-dlp", extras = ["default"], specifier = "==2026.12.12" },
 ]

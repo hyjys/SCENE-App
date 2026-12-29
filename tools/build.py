@@ -3,7 +3,7 @@
     uv run --group build tools/build.py [--installer]
 
 Windows gets scene-app.zip and, with --installer, the Inno Setup installer;
-macOS a disk image; Linux a tar archive. The result is in dist/.
+macOS a disk image; Linux a tar archive and an AppImage. The result is in dist/.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import sys
 import tarfile
 import zipfile
 
-from release import (ARCHIVE, BUILD, DIST, EXECUTABLE, MACOS, RESOURCES, ROOT, SOURCE_URL, STAGE, VERSION, WINDOWS, app_sources,
+from release import (APPIMAGE, ARCHIVE, BUILD, DIST, EXECUTABLE, LINUX, MACOS, RESOURCES, ROOT, SOURCE_URL, STAGE, VERSION, WINDOWS, app_sources,
                      digest, write_checksum)
 from scene_platform import EXE, TARGET
 
@@ -39,7 +39,7 @@ BYTECODE_PACKAGES = ("yt_dlp", "pymupdf")
 # What yt-dlp uses when it is there; Nuitka cannot see these imports either.
 YT_DLP_USES = ("brotli", "certifi", "Cryptodome", "mutagen", "requests", "urllib3", "websockets", "yt_dlp_ejs")
 UNWANTED = {"tkinter", "idlelib", "turtle", "test", "lib2to3", "ensurepip", "venv"}
-QT_PACKAGES = ("pyside6-essentials", "pyside6-addons", "shiboken6")
+QT_PACKAGES = ("pyside6-essentials", "pyside6-addons", "shiboken6", *(("pyside6-webengine",) if LINUX else ()))
 # Nuitka's runtime is part of the program, so its licence belongs to the notices.
 NOTICE_PACKAGES = ("yt-dlp", "yt-dlp-ejs", "brotli", "certifi", "charset-normalizer",
                    "idna", "mutagen", "pycryptodomex", "requests", "urllib3", "websockets", "python-docx", "pymupdf", "lxml",
@@ -92,7 +92,7 @@ def place_bytecode() -> None:
 
 @contextmanager
 def without_chromium_backend() -> Iterator[None]:
-    """Hide Qt WebView's Chromium plugin. Its libraries are not installed, which stops Nuitka on macOS."""
+    """Hide Qt WebView's Chromium plugin. Its libraries are not installed on macOS, which stops Nuitka; Linux does without Qt WebView."""
     found = [path for path in package_folder("PySide6").rglob("*qtwebview_webengine*") if path.is_file()]
     hidden = {path: BUILD / "hidden" / path.name for path in found}
     try:
@@ -118,26 +118,26 @@ def compile_app() -> None:
     output = BUILD / "nuitka"
     options = [
         "--mode=app" if MACOS else "--mode=standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
-        *(f"--nofollow-import-to={name}" for name in (*BYTECODE_PACKAGES, "tkinter", "PySide6.QtWebEngineCore")),
+        *(f"--nofollow-import-to={name}" for name in (*BYTECODE_PACKAGES, "tkinter", *(() if LINUX else ("PySide6.QtWebEngineCore",)))),
         *(f"--include-module={name}" for name in bytecode_needs()), *(f"--include-package={name}" for name in YT_DLP_USES),
         "--include-package-data=yt_dlp_ejs",
         # Qt Multimedia only opens sound devices here; FFmpeg is SCENE's own program.
-        "--noinclude-dlls=*webengine*", "--noinclude-dlls=*ffmpegmediaplugin*", "--noinclude-dlls=*windowsmediaplugin*",
+        *(() if LINUX else ("--noinclude-dlls=*webengine*",)), "--noinclude-dlls=*ffmpegmediaplugin*", "--noinclude-dlls=*windowsmediaplugin*",
         f"--output-dir={output}", "--output-filename=sceneapp" + EXE, f"--report={BUILD / 'nuitka-report.xml'}",
         f"--product-name=SCENE App", f"--product-version={VERSION}", f"--file-version={VERSION}",
         "--company-name=HY Project x SCENE", "--file-description=SCENE App",
         f"--copyright=AGPL-3.0-or-later, {SOURCE_URL}",
     ]
-    if not sys.platform.startswith("linux"):
+    if not LINUX:
         options.append("--include-qt-plugins=webview")
     if WINDOWS:
         # Nuitka's usual tool cannot read paths with Korean characters.
-        options += ["--windows-console-mode=disable", "--experimental=force-dependencies-pefile",
+        options += [f"--windows-icon-from-ico={ROOT / 'installer' / 'scene-app.ico'}", "--windows-console-mode=disable", "--experimental=force-dependencies-pefile",
                     f"--user-plugin={ROOT / 'tools' / 'nuitka_dll_cache.py'}"]
         # The linker misreads such a path in the argument file it gets from Nuitka, but not here.
         os.environ["LINK"] = f'/LIBPATH:"{Path(sys.base_prefix) / "libs"}"'
     if MACOS:
-        options += ["--macos-app-name=SCENE App", f"--macos-app-version={VERSION}", "--macos-app-icon=none",
+        options += ["--macos-app-name=SCENE App", f"--macos-app-version={VERSION}", f"--macos-app-icon={ROOT / 'installer' / 'scene-app.icns'}",
                     "--macos-signed-app-name=io.github.hyjys.scene-app"]
     with without_chromium_backend():
         run(sys.executable, "-m", "nuitka", *options, ROOT / "scene_app.py", cwd=ROOT)
@@ -170,7 +170,9 @@ def notices() -> str:
         "yt-dlp Python module: Unlicense; yt-dlp-ejs: Unlicense (bundled JS: MIT/ISC).\n"
         "Nanum Gothic Regular/Bold: SIL Open Font License 1.1; see assets/fonts/OFL.txt.\n"
         "python-docx: MIT; lxml: BSD-3-Clause; PyMuPDF / MuPDF: AGPL-3.0-or-later.\n"
-        "Web pages use the system's own engine: Microsoft Edge WebView2 Evergreen Runtime or WebKit. None is included.\n"
+        + ("Web pages: Qt WebEngine 6.140.0 with Chromium, LGPL-3.0-only and BSD-3-Clause; components in licenses/Qt/sboms.\n"
+           "Qt WebEngine source: qtwebengine-everywhere-src-6.140.0.tar.xz on the same release page.\n" if LINUX else
+           "Web pages use the system's own engine: Microsoft Edge WebView2 Evergreen Runtime or WebKit. None is included.\n") +
         "FFmpeg build: https://github.com/NevermindNilas/TAS-FFMPEG; see licenses/FFmpeg/LICENSING.md.\n"
         "FluidSynth: LGPL-2.1-or-later; see licenses/FLUIDSYNTH-LICENSE.txt.\n"
         "Fluid (R3) GM SoundFont: copyright Frank Wen, MIT; see licenses/FLUIDR3-LICENSE.txt.\n"
@@ -203,6 +205,17 @@ def add_system_libraries() -> None:
         for path in (Path("/usr/share/licenses") / name).glob("*"):
             if path.is_file() and path.stat().st_size:
                 place(path, f"licenses/system/{name}/{path.name}")
+
+
+def add_nss() -> None:
+    """Chromium's NSS loads these by name from beside libnss3, so nothing shows Nuitka that they belong to it."""
+    folder = next(STAGE.rglob("libnss3.so"), None)
+    if folder is None:
+        return
+    for pattern in ("libsoftokn3", "libfreebl3", "libfreeblpriv3", "libnssckbi", "libnssdbm3", "libsqlite3"):
+        for path in Path("/usr/lib64").glob(pattern + ".*"):
+            if path.suffix in {".so", ".chk"} or path.name == "libsqlite3.so.0":
+                shutil.copy2(path, folder.parent / path.name)
 
 
 def place_text(name: str, text: str) -> None:
@@ -246,9 +259,17 @@ def dress() -> None:
         if not found:
             raise RuntimeError(f"No installed licence notice for {package}")
     place(python_license(), "licenses/PYTHON-LICENSE.txt")
-    if sys.platform.startswith("linux"):
+    if LINUX:
+        add_nss()
         add_system_libraries()
-        place(ROOT / "installer" / "scene-app.desktop", "scene-app.desktop")
+        for name in ("scene-app.desktop", "scene-app.png", "scene-app.apparmor"):
+            place(ROOT / "installer" / name, name)
+        place(VENDOR / "CHROMIUM-LICENSE.txt", "licenses/Qt/CHROMIUM-LICENSE.txt")
+        place(VENDOR / "APPIMAGE-RUNTIME-LICENSES.txt", "licenses/APPIMAGE-RUNTIME-LICENSES.txt")
+        for package in QT_PACKAGES:
+            for path in importlib.metadata.files(package):
+                if path.suffix == ".spdx":
+                    place(Path(path.locate()), f"licenses/Qt/sboms/{path.name}")
     place_text("THIRD-PARTY.txt", notices())
     if MACOS:
         # Programs inside a bundle are signed before the bundle itself.
@@ -314,7 +335,27 @@ def pack() -> None:
     else:
         with tarfile.open(ARCHIVE, "w:xz", preset=9) as archive:
             archive.add(STAGE, STAGE.name)
+        pack_appimage()
     write_checksum(ARCHIVE)
+
+
+def pack_appimage() -> None:
+    """The runtime program followed by a compressed file system, which it mounts and starts AppRun in."""
+    pin = json.loads((VENDOR / "appimage.json").read_text(encoding="utf-8"))
+    runtime = fetch_vendor.download(pin["url"], BUILD / "appimage-runtime", pin["bytes"], pin["sha256"])
+    folder, image = BUILD / "AppDir", BUILD / "AppDir.squashfs"
+    shutil.rmtree(folder, ignore_errors=True)
+    copy_app(STAGE, folder)
+    (folder / "AppRun").symlink_to(EXECUTABLE.name)
+    (folder / ".DirIcon").symlink_to("scene-app.png")
+    run("mksquashfs", folder, image, "-noappend", "-root-owned", "-no-xattrs", "-comp", "zstd", "-Xcompression-level", "22",
+        "-b", "256K", "-quiet", "-no-progress")
+    with APPIMAGE.open("wb") as output:
+        for part in (runtime, image):
+            with part.open("rb") as source:
+                shutil.copyfileobj(source, output, length=1024 * 1024)
+    APPIMAGE.chmod(0o755)
+    write_checksum(APPIMAGE)
 
 
 def find_inno() -> Path:

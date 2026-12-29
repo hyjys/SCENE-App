@@ -1,6 +1,7 @@
 """Engine choice and runtime discovery without loading a page or changing the registry."""
 
 import os
+from pathlib import Path
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -49,16 +50,39 @@ class RuntimeDiscoveryTests(unittest.TestCase):
 
 
 class PlatformTests(unittest.TestCase):
-    def test_a_system_without_its_own_engine_points_to_the_browser(self):
-        with patch.object(scene_web, "EMBEDDED", False):
-            scene_web.prepare_engine()  # Loads nothing.
-            with self.assertRaisesRegex(AppError, "브라우저에서 열기"):
-                scene_web.create_browser(Mock())
+    def linux(self, files, uid=1000, **environment):
+        """create_browser() on a Linux whose kernel reports these values."""
+        with patch.multiple(scene_web, WINDOWS=False, MACOS=False), patch.dict(os.environ, environment), \
+                patch.object(os, "geteuid", return_value=uid, create=True), patch.object(scene_web, "ChromiumBrowser") as chromium, \
+                patch.object(Path, "read_text", autospec=True, side_effect=lambda path, **_options: self.read(files, path)):
+            os.environ.pop("QTWEBENGINE_DISABLE_SANDBOX", None) if not environment else None
+            return scene_web.create_browser(Mock()) is chromium.return_value
 
-    def test_no_browser_engine_is_among_the_dependencies(self):
-        lock = (support.ROOT / "uv.lock").read_text(encoding="utf-8").lower()
-        self.assertIn("pyside6-addons", lock)
-        self.assertNotIn("webengine", lock)
+    @staticmethod
+    def read(files, path):
+        for name, text in files.items():
+            if path.name == name:
+                return text
+        raise FileNotFoundError(path)
+
+    def test_linux_opens_pages_in_the_bundled_engine(self):
+        self.assertTrue(self.linux({}))
+        self.assertTrue(self.linux({"apparmor_restrict_unprivileged_userns": "0\n", "current": "unconfined\n"}))
+        self.assertTrue(self.linux({"apparmor_restrict_unprivileged_userns": "1\n", "current": "scene-app (unconfined)\n"}))
+
+    def test_a_blocked_sandbox_is_explained_instead_of_ending_the_app(self):
+        for files in ({"apparmor_restrict_unprivileged_userns": "1\n", "current": "unconfined\n"},
+                      {"unprivileged_userns_clone": "0\n"}, {"max_user_namespaces": "0\n"}):
+            with self.subTest(files), self.assertRaisesRegex(AppError, "브라우저에서 열기"):
+                self.linux(files)
+        with self.assertRaisesRegex(AppError, "root"):
+            self.linux({}, uid=0)
+        self.assertTrue(self.linux({}, uid=0, QTWEBENGINE_DISABLE_SANDBOX="1"))
+
+    def test_chromium_is_only_a_dependency_on_linux(self):
+        project = (support.ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertRegex(project, r"\"pyside6-webengine==[0-9.]+ ; sys_platform == 'linux'\"")
+        self.assertNotRegex(project, r'"pyside6==')  # Would install Chromium everywhere.
 
 
 if __name__ == "__main__":

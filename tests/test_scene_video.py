@@ -13,6 +13,7 @@ import uuid
 
 from i18n import set_language
 import backend
+import scene_gpu
 import scene_video as video
 from support import FFMPEG, NO_WINDOW, link_tool
 
@@ -52,7 +53,7 @@ class VideoSelectionTests(unittest.TestCase):
         with patch.object(backend, "_executable"), patch.object(backend, "fetch_formats", return_value=media), \
                 patch.object(video, "_produce", return_value=Path("done.mp4")) as produce, \
                 patch.object(backend, "_download_format", side_effect=lambda _, selected, *_args: Path(selected.format_id)) as download:
-            result = video.download_scene_video(media.url, "007.50", "커튼콜", runner, {})
+            result = video.download_scene_video(media.url, "007.50", "커튼콜", runner, {"video_encoder": "libx264"})
             sources = produce.call_args.args[4](Path("work"))
         self.assertEqual(result, Path("done.mp4"))
         self.assertEqual(produce.call_args.args[:2], ("007.50", "커튼콜"))
@@ -132,14 +133,14 @@ class VideoSelectionTests(unittest.TestCase):
 
     def test_default_command_and_hardware_encoder_options(self):
         with patch.object(backend, "_executable", return_value=Path("ffmpeg.exe")):
-            command = video.video_command(Path("source.mp4"), None, Path("output.mp4"), {})
+            command = video.video_command(Path("source.mp4"), None, Path("output.mp4"), {"video_encoder": "libx264"})
             self.assertEqual(command[command.index("-c:v") + 1], "libx264")
             self.assertEqual(command[command.index("-preset") + 1], "veryslow")
             self.assertEqual(command[command.index("-c:a") + 1], "libmp3lame")
             self.assertEqual(command[command.index("-q:a") + 1], "2")
             self.assertIn("0:a:0?", command)
             self.assertIn("+faststart", command)
-            for encoder in ("h264_amf", "h264_nvenc", "h264_qsv", "h264_videotoolbox"):
+            for encoder in ("h264_amf", "h264_nvenc", "h264_qsv", "h264_vaapi", "h264_videotoolbox"):
                 gpu = video.video_command(Path("source.mp4"), Path("audio.m4a"), Path("out.mp4"),
                                           {"video_encoder": encoder})
                 self.assertEqual(gpu[gpu.index("-c:v") + 1], encoder)
@@ -150,6 +151,13 @@ class VideoSelectionTests(unittest.TestCase):
                                           {"video_encoder": "h264_amf", "video_preset": preset})
                 self.assertEqual(amf[amf.index("-quality") + 1], quality)
                 self.assertNotIn("-preset", amf)
+
+    def test_automatic_choice_uses_the_gpu_encoder_that_was_found(self):
+        with patch.object(backend, "_executable", return_value=Path("ffmpeg")), \
+                patch.object(video, "best_encoder", return_value=video.Choice("h264_vaapi", "AMD", "/dev/dri/renderD129")):
+            command = video.video_command(Path("source.mp4"), None, Path("out.mp4"), {})
+        self.assertEqual(command[command.index("-c:v") + 1], "h264_vaapi")
+        self.assertLess(command.index("/dev/dri/renderD129"), command.index("-i"))
 
 
 class VideoConversionIntegrationTests(unittest.TestCase):
@@ -209,7 +217,7 @@ class VideoConversionIntegrationTests(unittest.TestCase):
 
     def test_default_real_encoding_pads_odd_sizes_and_preserves_source(self):
         runner = RecordingRunner()
-        output = video.convert_scene_video(self.source, "007.50", "커튼콜", runner, {})
+        output = video.convert_scene_video(self.source, "007.50", "커튼콜", runner, {"video_encoder": "libx264"})
         self.assertEqual(output.name, "bgm007.50_커튼콜.mp4")
         self.assertEqual(output.parent, self.workspace / "Downloads")
         streams = self.inspect(output)
@@ -236,6 +244,24 @@ class VideoConversionIntegrationTests(unittest.TestCase):
         self.assertTrue(any("Video: h264" in row and "258x146" in row for row in streams), streams)
         self.assertTrue(any("Audio: mp3" in row for row in streams))
         self.run_ffmpeg(["-i", str(output), "-f", "null", "-"])
+
+    def test_a_failing_gpu_encoder_is_replaced_by_the_processor_unless_it_was_chosen(self):
+        runner = RecordingRunner()
+        with patch.object(video, "best_encoder", return_value=video.Choice("h264_no_such_encoder", "고장 난 GPU")):
+            output = video.convert_scene_video(self.silent, "21", "대체", runner, {})
+        self.assertTrue(any("Video: h264" in row for row in self.inspect(output)))
+        self.assertFalse(list(output.parent.glob(".gui-yt-dlp-*")))
+        broken = "h264_nvenc" if not scene_gpu.works(video.Choice("h264_nvenc")) else None
+        if broken:
+            with self.assertRaisesRegex(backend.AppError, "auto"):
+                video.convert_scene_video(self.silent, "22", "직접 선택", RecordingRunner(), {"video_encoder": broken})
+
+    def test_cancelling_a_gpu_conversion_does_not_start_another_one(self):
+        runner = RecordingRunner()
+        with patch.object(video, "best_encoder", return_value=video.Choice("h264_amf", "GPU")), \
+                patch.object(runner, "run", side_effect=backend.Cancelled("취소")) as run, self.assertRaises(backend.Cancelled):
+            video.convert_scene_video(self.silent, "23", "취소", runner, {})
+        run.assert_called_once()
 
     def test_silent_source_remains_video_without_fabricated_audio(self):
         output = video.convert_scene_video(self.silent, "2", "무음", RecordingRunner(), {})

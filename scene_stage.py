@@ -17,12 +17,13 @@ from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QStackedWidget, Q
 from backend import AppError
 from i18n import tr
 from scene_cue_panel import StageAudioFrame
-from scene_platform import MACOS, WINDOWS
+from scene_gpu import best_encoder
+from scene_platform import WINDOWS
 from scene_projector import ProjectorController
 from scene_script import ScriptViewerFrame
 from scene_settings import DEFAULTS, LABELS, OFFERED_ENCODERS, PRESETS, settings_path
 from scene_tasks import Mailbox, Scheduler
-from scene_web import EMBEDDED, WEBVIEW2_DOWNLOAD_URL, create_browser
+from scene_web import WEBVIEW2_DOWNLOAD_URL, create_browser
 from ui_theme import VERSION, Button, Card, CheckBox, Entry, Rows, Segments, arrange, column, font, label, pick_file, pick_folder, row
 
 
@@ -42,7 +43,7 @@ def web_url(value: str) -> str:
 
 
 class WebPanel(QWidget):
-    """An address and, where the system has one, its web view."""
+    """An address and its web page."""
 
     def __init__(self, url: str, on_error: Callable[[str], None], on_import: Callable[[str], None] | None = None) -> None:
         super().__init__()
@@ -52,14 +53,12 @@ class WebPanel(QWidget):
         self.url = Entry(url, height=32, size=13)
         self.url.returnPressed.connect(self.load)
         self.open_button = Button(tr("열기"), self.load, compact=True, width=60)
-        self.open_button.setVisible(EMBEDDED)
         self.runtime_button = Button(tr("WebView2 설치"), lambda: webbrowser.open(WEBVIEW2_DOWNLOAD_URL), compact=True)
         self.runtime_button.hide()
         tools = [Button(tr("브라우저에서 열기"), self.external, compact=True), self.runtime_button]
         if on_import is not None:
             tools.append(Button(tr("Google 대본 가져오기"), lambda: on_import(self.url.text()), compact=True))
-        self.placeholder = label(tr("주소를 입력하고 열기를 누르세요.") if EMBEDDED else
-                                 tr("이 시스템에서는 웹 화면을 앱 안에 표시하지 않습니다. ‘브라우저에서 열기’를 사용하세요."), muted=True, wrap=True)
+        self.placeholder = label(tr("주소를 입력하고 열기를 누르세요."), muted=True, wrap=True)
         self.host = QWidget()
         arrange(QVBoxLayout(self.host), self.placeholder)
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -325,11 +324,15 @@ class SettingsDialog(QDialog):
         form.setColumnStretch(1, 1)
         self.updates = CheckBox(tr("준비 모드 시작 시 업데이트 자동 확인"), settings["check_updates"])
         self.skip_silence = CheckBox(tr("무대 재생 시 음원 앞뒤 무음 건너뛰기 (원본 유지)"), settings.get("skip_silence", DEFAULTS["skip_silence"]))
-        encoders = (tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nVideoToolbox: Mac의 하드웨어 인코더로 빠르게 변환합니다.") if MACOS else
-                    tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nAMF(AMD): quality(느린 프리셋)·balanced / NVENC: p7·p4 / QSV: veryslow·medium\nGPU 인코딩에는 지원 장치와 드라이버가 필요합니다."))
+        encoders = label(tr("auto: 이 컴퓨터의 GPU 인코더를 확인하는 중입니다…"), muted=True, wrap=True)
+        self._mail = Mailbox(lambda choice: encoders.setText(
+            tr("auto: 이 컴퓨터에서는 {gpu}의 {encoder}를 사용합니다.", gpu=choice.gpu, encoder=choice.encoder) if choice.gpu else
+            tr("auto: 사용할 수 있는 GPU 인코더가 없어 libx264를 사용합니다.")))
+        self.destroyed.connect(self._mail.close)
+        threading.Thread(target=lambda post=self._mail.post: post(best_encoder()), daemon=True).start()
         self.message = label(wrap=True)
         content = Rows(spacing=10)
-        arrange(content.rows, form, self.updates, self.skip_silence, label(encoders, muted=True, wrap=True), self.message, margins=(8, 8, 8, 8), spacing=10)
+        arrange(content.rows, form, self.updates, self.skip_silence, encoders, label(tr("libx264: 화질 우선 CRF 20 · 느린 프리셋일수록 오래 걸립니다. 소리는 항상 MP3 VBR 2입니다."), muted=True, wrap=True), self.message, margins=(8, 8, 8, 8), spacing=10)
         arrange(QVBoxLayout(self), (content, 1), row(1, Button(tr("설정 저장"), self.save, accent=True)), margins=(12, 12, 12, 12), spacing=10)
 
     def _browse_folder(self) -> None:

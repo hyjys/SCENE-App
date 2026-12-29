@@ -50,6 +50,7 @@ InfoAfterFile={#StageDir}\사용법.txt
 ; Remove the following line to run in administrative install mode (install for all users).
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
+SetupIconFile=scene-app.ico
 OutputDir={#ReleaseDir}
 OutputBaseFilename=sceneapp-{#MyAppVersion}-windows-x64-setup
 Compression=lzma2/ultra64

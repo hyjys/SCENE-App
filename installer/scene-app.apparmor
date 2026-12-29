@@ -1,0 +1,10 @@
+# Lets SCENE App isolate web pages where unprivileged user namespaces are restricted,
+# as on Ubuntu 23.10 and later. It permits nothing else that is not permitted already.
+#   sudo install -m 644 scene-app.apparmor /etc/apparmor.d/scene-app
+#   sudo apparmor_parser -r /etc/apparmor.d/scene-app
+abi <abi/4.0>,
+include <tunables/global>
+
+profile scene-app /**/sceneapp flags=(unconfined) {
+  userns,
+}

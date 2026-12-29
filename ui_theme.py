@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialo
                                QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle,
                                QStyleOptionSlider, QVBoxLayout, QWidget)
 
-from backend import app_dir
-from scene_platform import register_font
+from backend import COMPILED, app_dir
+from scene_platform import MACOS, register_font
 from ui_translations import tr
 
 
@@ -102,6 +102,7 @@ def prepare_ui() -> QApplication:
         app = QApplication(["SCENE App"])
         app.setApplicationName("SCENE App")
         app.setApplicationVersion(VERSION)
+        app.setDesktopFileName("scene-app")  # Wayland finds the icon by it.
     if _loaded_fonts:
         return app
     for name in ("NanumGothic-Regular.ttf", "NanumGothic-Bold.ttf"):
@@ -123,23 +124,33 @@ def prepare_ui() -> QApplication:
     app.setPalette(palette)
     app.setFont(font())
     app.setStyleSheet(_STYLE)
-    app.setWindowIcon(_icon())
+    if not (MACOS and COMPILED):  # The Dock already shows the bundle's icon.
+        app.setWindowIcon(_icon())
     return app
 
 
-def _icon() -> QIcon:
-    picture = QPixmap(128, 128)
+def draw_icon(size: int, inset: float = .03) -> QPixmap:
+    """SCENE's sign at one size. tools/make_icons.py makes the files for programs and installers from it."""
+    picture = QPixmap(size, size)
     picture.fill(Qt.GlobalColor.transparent)
     painter = QPainter(picture)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(ACCENT))
-    painter.drawRoundedRect(4, 4, 120, 120, 28, 28)
+    edge, side = size * inset, size * (1 - 2 * inset)
+    painter.drawRoundedRect(QRectF(edge, edge, side, side), side * .23, side * .23)
     painter.setPen(QColor("white"))
-    painter.setFont(font(88, True))
+    painter.setFont(font(round(side * .73), True))
     painter.drawText(picture.rect(), Qt.AlignmentFlag.AlignCenter, "S")
     painter.end()
-    return QIcon(picture)
+    return picture
+
+
+def _icon() -> QIcon:
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        icon.addPixmap(draw_icon(size))
+    return icon
 
 
 def font(size: int = 13, bold: bool = False) -> QFont:

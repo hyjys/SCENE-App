@@ -3,7 +3,7 @@
     uv run --group build tools/package_sources.py [--app-only]
 
 dist/ receives the application's source ZIP, the PyPI source distributions of the
-locked Python packages, the Qt, MIDI and FFmpeg sources, and their checksums. Every
+locked Python packages, the Qt, MIDI, AppImage and FFmpeg sources, and their checksums. Every
 download is checked against uv.lock or vendor/*.json.
 """
 
@@ -69,7 +69,7 @@ def package_python() -> None:
         if "registry" not in entry["source"]:
             continue  # This application.
         (packages if "sdist" in entry else missing).append(entry)
-    unexpected = {entry["name"] for entry in missing} - {"pyside6-essentials", "pyside6-addons", "shiboken6"}
+    unexpected = {entry["name"] for entry in missing} - {"pyside6-essentials", "pyside6-addons", "pyside6-webengine", "shiboken6"}
     if unexpected:
         raise RuntimeError(f"No source distribution for {sorted(unexpected)}")
 
@@ -105,9 +105,9 @@ def package_pinned(kind: str, notices: list[Path]) -> None:
     write_zip(f"third-party-{kind}-sources-v{VERSION}.zip", files | {f"licenses/{path.name}": path for path in notices}, {})
 
 
-def package_ffmpeg() -> None:
-    """Mirror upstream's complete corresponding source under its original name."""
-    entry = json.loads((VENDOR / "ffmpeg.json").read_text(encoding="utf-8"))["corresponding_source"]
+def mirror_source(name: str) -> None:
+    """Copy upstream's complete corresponding source under its original name."""
+    entry = json.loads((VENDOR / f"{name}.json").read_text(encoding="utf-8"))["corresponding_source"]
     write_checksum(download(entry["url"], DIST / entry["filename"], entry["bytes"], entry["sha256"]))
 
 
@@ -118,10 +118,12 @@ def main() -> None:
     package_app()
     if not args.app_only:
         package_python()
-        package_pinned("qt", [VENDOR / "LGPL-3.0.txt", VENDOR / "GPL-3.0.txt"])
+        package_pinned("qt", [VENDOR / "LGPL-3.0.txt", VENDOR / "GPL-3.0.txt", VENDOR / "CHROMIUM-LICENSE.txt"])
         package_pinned("midi", [VENDOR / "fluidsynth.json"] + [VENDOR / name for name in (
             "FLUIDSYNTH-LICENSE.txt", "FLUIDR3-LICENSE.txt", "MIDI-DEPENDENCY-LICENSES.txt")])
-        package_ffmpeg()
+        package_pinned("appimage", [VENDOR / "appimage.json", VENDOR / "APPIMAGE-RUNTIME-LICENSES.txt"])
+        mirror_source("ffmpeg")
+        mirror_source("webengine")
 
 
 if __name__ == "__main__":
