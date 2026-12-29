@@ -116,7 +116,7 @@ uv run --group build tools/verify_releases.py
 uv run --group build tools/package_sources.py
 ```
 
-Releases are compiled with Nuitka. The **Build SCENE App** workflow does this for all three systems on `windows-latest`, `macos-latest` and a `manylinux_2_34` container on `ubuntu-latest`. Results are in `dist/` with SHA-256 files. Publish the project, Python, Qt, Qt WebEngine, MIDI, AppImage and FFmpeg sources beside the release.
+Releases are compiled with Nuitka. The **Build SCENE App** workflow does this for all three systems on `windows-latest`, `xcode-27` and a `manylinux_2_34` container on `ubuntu-latest`. Results are in `dist/` with SHA-256 files. Publish the project, Python, Qt, Qt WebEngine, MIDI, AppImage and FFmpeg sources beside the release.
 
 From v1.1, project code is AGPL-3.0-or-later, matching the bundled PyMuPDF/MuPDF (AGPL-3.0). Releases up to v1.0 remain GPL-3.0-or-later. Fonts and dependencies retain their licenses. See LICENSE, licenses/, assets/fonts/OFL.txt and THIRD_PARTY_SOURCES.md.
 

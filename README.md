@@ -244,7 +244,7 @@ uv run --group build tools/verify_releases.py     # 만든 배포본을 풀어 �
 uv run --group build tools/package_sources.py     # 프로젝트와 의존성의 대응 소스
 ```
 
-GitHub Actions의 **Build SCENE App**을 실행하면 세 시스템의 배포본과 소스를 한 번에 만듭니다. Windows는 `windows-latest`(AMD64), macOS는 `macos-latest`(ARM64), Linux는 `ubuntu-latest` 위의 `manylinux_2_34` 컨테이너(AMD64)를 사용합니다.
+GitHub Actions의 **Build SCENE App**을 실행하면 세 시스템의 배포본과 소스를 한 번에 만듭니다. Windows는 `windows-latest`(AMD64), macOS는 `xcode-27`(ARM64), Linux는 `ubuntu-latest` 위의 `manylinux_2_34` 컨테이너(AMD64)를 사용합니다.
 
 결과는 `dist/`에 SHA-256 파일과 함께 저장합니다. 릴리스에는 배포본과 다음 대응 소스를 함께 제공하세요.
 

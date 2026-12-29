@@ -9,7 +9,7 @@ on:
 jobs:
   build:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os || (matrix.name == 'windows-x64' && 'windows-latest' || 'macos-latest') }}
+    runs-on: ${{ matrix.os || (matrix.name == 'windows-x64' && 'windows-latest' || 'xcode-27') }}
     # AlmaLinux 9 has glibc 2.34, the oldest that Qt for Python supports.
     container: ${{ matrix.container }}
     timeout-minutes: 120

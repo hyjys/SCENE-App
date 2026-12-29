@@ -70,7 +70,7 @@ uv run python -m unittest discover -s tests -v
 ```
 
 - 기능 변경 시 관련 `tests/test_*.py`에 회귀 테스트를 추가하고 전체 테스트 결과를 확인한다. UI 테스트는 `tests/support.py`의 `QtCase`를 쓴다. Qt의 `offscreen` 플랫폼에서 돌아 화면에 창이 뜨지 않는다. 슬롯에서 난 예외도 실패로 처리한다.
-- macOS와 Linux는 로컬이 아니라 GitHub Actions로 확인한다. 빌드 환경은 `windows-latest`(AMD64), `macos-latest`(ARM64), `ubuntu-latest` 위의 `manylinux_2_34` 컨테이너(AMD64) 세 가지로 고정한다. PySide6 6.12 휠의 최소 glibc가 2.34다.
+- macOS와 Linux는 로컬이 아니라 GitHub Actions로 확인한다. 빌드 환경은 `windows-latest`(AMD64), `xcode-27`(ARM64), `ubuntu-latest` 위의 `manylinux_2_34` 컨테이너(AMD64) 세 가지로 고정한다. PySide6 6.12 휠의 최소 glibc가 2.34다.
 - `.github/workflows/check.yml`은 푸시·PR마다 세 시스템에서 테스트한다. `build.yml`은 수동으로 실행하며 배포본을 만들고 풀어서 실제로 실행한 뒤 아티팩트로 올린다. 준비 단계는 `.github/actions/prepare`를 함께 쓴다.
 - 실제 프로젝터 연결·음향 동기, 하드웨어 인코더, Google 로그인·편집은 공연 장비나 계정으로 확인할 항목이다. 모의 테스트와 배포본 검증 결과는 현장 확인과 구분해서 기록한다.
 
