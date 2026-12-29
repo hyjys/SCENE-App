@@ -106,7 +106,8 @@ def compile_app() -> None:
         options.append("--include-qt-plugins=webview")
     if WINDOWS:
         # Nuitka's usual tool cannot read paths with Korean characters.
-        options += ["--windows-console-mode=disable", "--experimental=force-dependencies-pefile"]
+        options += ["--windows-console-mode=disable", "--experimental=force-dependencies-pefile",
+                    f"--user-plugin={ROOT / 'tools' / 'nuitka_dll_cache.py'}"]
     if MACOS:
         options += ["--macos-app-name=SCENE App", f"--macos-app-version={VERSION}", "--macos-app-icon=none",
                     "--macos-signed-app-name=io.github.hyjys.scene-app"]
