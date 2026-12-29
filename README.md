@@ -1,28 +1,23 @@
-# SCENE App v1.2
+# SCENE App v2.0
 
-공연 음원과 영상을 준비하고 무대를 운영하는 Windows 10/11 x64 앱입니다. v1.2는 짧은 BGM을 끊김 없이 이어 주는 **1곡 반복**, 원본을 그대로 둔 채 **앞뒤 무음을 건너뛰는 재생**을 추가했습니다. 편집 모드에서는 **피치·속도, 이퀄라이저, 노이즈 줄이기, 에코** 등의 효과를 쓰고 **여러 음원을 트랙으로 쌓아 합칠** 수 있습니다.
+공연 음원과 영상을 준비하고 무대를 운영하는 **Windows·macOS·Linux** 앱입니다. v2.0은 화면을 Qt(PySide6)로 새로 만들어 세 시스템에서 같은 기능을 씁니다. 1곡 반복은 틈 없이 이어지고, 재생 중인 소리 출력 장치가 빠지면 새 기본 장치에서 이어서 재생합니다. 이전 버전의 설정, 딱지, 대본순, 대본 큐는 그대로 사용합니다.
 
 [최신 릴리스](https://github.com/hyjys/SCENE-App/releases/latest) · [변경 기록](CHANGELOG.md) · [사용법](docs/SCENE-사용법.txt) · [English](docs/README.en.md)
 
 ## 설치와 실행
 
-릴리스의 `sceneapp-{version}-windows-x64-setup.exe`를 실행해 사용자 계정에 설치하거나, `scene-app.zip` 전체를 쓰기 가능한 폴더에 풀고 `sceneapp.exe`를 실행합니다. `vendor/ffmpeg/`와 `vendor/fluidsynth/`는 아래 위치에 둡니다. 배포본에는 Python, Deno, FluidSynth, 압축된 FluidR3 GM 사운드폰트와 문서·웹 라이브러리, 나눔고딕이 포함됩니다. 웹 패널에는 **Microsoft Edge WebView2 Runtime**이 필요합니다. 설치되어 있지 않으면 앱의 안내에 따라 [Microsoft 공식 다운로드 페이지](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)에서 설치하세요.
+| 시스템 | 받을 파일 | 실행 |
+| --- | --- | --- |
+| Windows 10(1809)·11, x64 | `sceneapp-{version}-windows-x64-setup.exe` | 설치 후 시작 메뉴에서 실행 |
+| 〃 설치 없이 | `scene-app.zip` | 쓰기 가능한 폴더에 전체를 풀고 `sceneapp.exe` 실행 |
+| macOS 14 이상, Apple Silicon | `sceneapp-{version}-macos-arm64.dmg` | SCENE App을 응용 프로그램 폴더로 옮겨 실행 |
+| Linux x86_64, glibc 2.34 이상 | `sceneapp-{version}-linux-x86_64.tar.xz` | 압축을 풀고 `SCENE-App/sceneapp` 실행 |
 
-```text
-SCENE-App/
-  sceneapp.exe
-  vendor/ffmpeg/                # FFmpeg(TAS-FFMPEG)와 DLL
-  vendor/fluidsynth/            # FluidSynth, DLL, FluidR3_GM.sf3
-  assets/fonts/
-  licenses/
-  docs/
-  사용법.txt
-  README.en.md
-  LICENSE
-  THIRD_PARTY_SOURCES.md
-  manifest.json                 # 파일별 크기·SHA-256, 의존성 버전
-  Downloads/                    # 저장할 때 생성
-```
+FFmpeg, Deno, FluidSynth와 FluidR3 음색, 나눔고딕이 모두 들어 있습니다. 배포본의 폴더 구성은 그대로 두세요.
+
+- **macOS**: Apple의 공증을 받지 않은 앱이라 처음 열 때 차단됩니다. 한 번 실행을 시도한 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 누르세요.
+- **Linux**: Ubuntu 22.04, Fedora 35, RHEL 9 이후 배포판에 해당합니다. 소리는 PulseAudio 또는 PipeWire로 출력합니다.
+- **웹 화면**: 시스템에 있는 엔진을 사용하며 브라우저 엔진을 따로 넣지 않습니다. Windows에는 **Microsoft Edge WebView2 Runtime**이 필요합니다. 없으면 앱의 안내에 따라 [공식 페이지](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)에서 설치하세요. Linux에서는 앱 안에 웹 화면을 표시하지 않고 **브라우저에서 열기**를 제공합니다.
 
 상단에서 **준비 모드 / 편집 모드 / 무대 모드**를 선택합니다. 무대 모드는 최대화 창으로 열립니다. 무대 모드를 벗어나면 음원과 프로젝터 영상이 정지합니다. 진행 중인 준비 작업이나 업데이트 다운로드는 먼저 완료하거나 취소하세요.
 
@@ -31,11 +26,11 @@ SCENE-App/
 1. 음향 번호와 제목을 입력합니다.
 2. 링크 다운로드 또는 파일 변환을 선택하고 주소나 파일을 지정합니다.
 3. 기본은 MP3입니다. 영상이 필요하면 **영상으로 다운로드 / 변환**을 켭니다.
-4. 실행 버튼을 누르고 실행 파일 옆 `Downloads`에서 결과를 확인합니다.
+4. 실행 버튼을 누르고 저장 폴더에서 결과를 확인합니다. Windows는 실행 파일 옆 `Downloads`, macOS와 Linux는 사용자 다운로드 폴더 안의 `SCENE App`입니다.
 
 번호 `7.5`, 제목 `전환`은 `bgm7.5_전환.mp3` 또는 `bgm7.5_전환.mp4`로 저장합니다. 번호는 소수점 제외 최대 12자리이며 `007.50`처럼 입력한 표기를 유지합니다. 같은 이름이 있으면 `(2)` 등을 붙입니다. 외부 파일 변환도 원본을 보존합니다. **SFX**를 고르면 `sfx7.5_전환.mp3`처럼 저장합니다.
 
-MP3는 오디오 전용 형식 중 최고 비트레이트를 선택해 **libmp3lame VBR 2**로 변환합니다. 영상 기본은 **H.264 libx264 / veryslow / CRF 20 + MP3 VBR 2**의 MP4입니다. 앱 설정에서 인코더·속도 프리셋을 바꿀 수 있으며 **AMD AMF(h264_amf) / NVIDIA NVENC(h264_nvenc) / Intel Quick Sync(h264_qsv)**도 제공합니다. GPU 인코딩은 빠르지만 같은 화질에서 파일이 커질 수 있으며 지원 장치와 드라이버가 필요합니다.
+MP3는 오디오 전용 형식 중 최고 비트레이트를 선택해 **libmp3lame VBR 2**로 변환합니다. 영상 기본은 **H.264 libx264 / veryslow / CRF 20 + MP3 VBR 2**의 MP4입니다. 앱 설정에서 인코더·속도 프리셋을 바꿀 수 있으며 Windows와 Linux에서는 **AMD AMF(h264_amf) / NVIDIA NVENC(h264_nvenc) / Intel Quick Sync(h264_qsv)**, macOS에서는 **VideoToolbox(h264_videotoolbox)**도 제공합니다. GPU 인코딩은 빠르지만 같은 화질에서 파일이 커질 수 있으며 지원 장치와 드라이버가 필요합니다.
 
 ### MIDI 미리듣기와 변환
 
@@ -134,14 +129,14 @@ Google Docs 대본에 `BGM 1`, `효과음 천둥`처럼 댓글을 달아 두었�
 
 **SFX 딱지**가 붙은 음원은 BGM을 멈추지 않고 겹쳐 재생합니다. SFX끼리도 겹칠 수 있고, 재생 중인 SFX의 ▶를 다시 누르면 처음부터 재생합니다. 맨 아래 **SFX** 줄에서 볼륨을 조절하거나 **SFX 정지**로 모두 멈춥니다. 하단 현재 재생 영역과 대상을 비운 대본 큐는 BGM을 조작합니다. BGM과 딱지가 없는 음원, 영상은 이전처럼 한 번에 하나만 재생합니다.
 
-각 행과 하단 현재 재생 영역에서 **재생 / 일시정지 / 정지 / 오토 페이드인 / 오토 페이드아웃**을 조작합니다. 하단에는 재생 위치·전체 시간, 탐색 바와 볼륨이 있습니다. 앱의 재생 볼륨을 조절하며 Windows 전체 볼륨을 바꾸지 않습니다.
+각 행과 하단 현재 재생 영역에서 **재생 / 일시정지 / 정지 / 오토 페이드인 / 오토 페이드아웃**을 조작합니다. 하단에는 재생 위치·전체 시간, 탐색 바와 볼륨이 있습니다. 앱의 재생 볼륨만 조절하며 시스템 전체 볼륨은 바꾸지 않습니다.
 
 ### 1곡 반복
 
 각 행의 **반복** 또는 하단의 **1곡 반복**을 누르면 그 음원을 멈출 때까지 되풀이합니다. SFX에도 쓸 수 있습니다. 선택은 음원별로 저장해 다음에 열어도 유지합니다.
 
 - 재생 중에 켜면 지금 바퀴가 끝난 뒤 이어서 반복하고, 재생 중에 끄면 **지금 바퀴까지만** 재생하고 끝납니다. 바로 멈추려면 정지나 페이드아웃을 사용하세요.
-- 음원의 끝과 처음을 틈 없이 잇습니다. 이를 위해 반복할 음원마다 10분 분량의 임시 재생 파일(약 100MB)을 준비하며 앱을 닫으면 지웁니다. 10분마다 한 번, 또는 10분이 넘는 음원에서는 처음으로 돌아갈 때 약 0.1초 쉴 수 있습니다.
+- 음원의 끝과 처음을 틈 없이 잇습니다.
 - 음원 앞뒤에 무음이 있으면 반복할 때도 들립니다. **앞뒤 무음 건너뛰기**를 함께 켜세요.
 
 ### 앞뒤 무음 건너뛰기
@@ -154,9 +149,9 @@ Google Docs 대본에 `BGM 1`, `효과음 천둥`처럼 댓글을 달아 두었�
 
 ## 무대 모드: 대본과 오디오 하이라이팅
 
-오른쪽에서 **TXT / DOCX / PDF**를 엽니다. TXT·DOCX는 `CTkTextbox`, DOCX 읽기는 `python-docx`를 사용합니다. DOCX의 문단·표 텍스트와 직접 지정된 굵기·기울임·글자색·하이라이트를 가져오며 Word 페이지 배치는 재현하지 않습니다. PDF는 **CTkPDFViewer 구조를 보완한 내장 뷰어 + PyMuPDF**로 한 쪽씩 표시하고 페이지 비율을 유지합니다.
+오른쪽에서 **TXT / DOCX / PDF**를 엽니다. DOCX의 문단·표 텍스트와 직접 지정된 굵기·기울임·글자색·하이라이트를 가져오며 Word 페이지 배치는 재현하지 않습니다. PDF는 한 쪽씩 페이지 비율을 유지해 표시합니다.
 
-- **A− / A+**: 텍스트 글자 크기 또는 PDF 확대율을 바꿉니다.
+- **A－ / A＋**: 텍스트 글자 크기 또는 PDF 확대율을 바꿉니다.
 - **형광펜 / 글자색**: 텍스트를 선택하거나 PDF에서 사각형을 드래그해 표시합니다. PDF 색 변경은 선택 영역의 화면 표시 효과입니다.
 - **♪ 오디오 큐 추가**: 선택한 대사 또는 PDF 영역에 BGM 번호·파일명과 동작을 연결합니다. PDF는 현재 쪽에도 큐를 추가할 수 있습니다.
 - 지원 동작은 **재생, 일시정지, 정지, 페이드인, 페이드아웃, 볼륨(%), 재생 위치(초)**입니다. 대상을 비우면 현재 음원에 적용합니다.
@@ -166,32 +161,38 @@ Google Docs 대본에 `BGM 1`, `효과음 천둥`처럼 댓글을 달아 두었�
 
 ## 프로젝터
 
-Windows에서 **Win+P → 확장**을 선택하고 보조 화면을 연결합니다. 무대 모드 **우하단**에서 암전 ON/OFF, 영상 열기, 일시정지·재개·정지를 조작합니다. 목록의 영상도 프로젝터로 출력하며 개별 볼륨·페이드 설정을 사용합니다. 영상 페이드는 화면 밝기와 음량에 적용합니다. 암전을 켜면 영상을 정지합니다.
+보조 화면을 연결하고 화면을 **확장**으로 설정합니다. Windows는 **Win+P → 확장**, macOS는 **시스템 설정 → 디스플레이**에서 미러링을 끕니다. 무대 모드 **우하단**에서 암전 ON/OFF, 영상 열기, 일시정지·재개·정지를 조작합니다. 목록의 영상도 프로젝터로 출력하며 개별 볼륨·페이드 설정을 사용합니다. 영상 페이드는 화면 밝기와 음량에 적용합니다. 암전을 켜면 영상을 정지합니다.
 
-주 모니터는 덮지 않고 비주 모니터 중 Windows 내부 장치명 `DISPLAY2`를 우선합니다. 내부 이름은 설정의 식별 번호와 다를 수 있습니다. 보조 화면이 없으면 확장 설정 안내를 표시합니다.
+주 모니터는 덮지 않습니다. 보조 화면이 여럿이면 Windows에서는 내부 장치명 `DISPLAY2`를, macOS와 Linux에서는 이름순으로 앞선 화면을 씁니다. 내부 이름은 설정의 식별 번호와 다를 수 있습니다. 보조 화면이 없으면 확장 설정 안내를 표시합니다.
 
-프로젝터·암전 제어는 무대 모드 우하단에 있습니다. 검은 화면으로 마우스를 옮기고 **Alt+F4를 눌렀다 놓으면** 블랙스크린만 해제합니다. 블랙스크린은 Esc·클릭으로 해제하지 않습니다. 연결이 끊기면 검은 창을 숨기고 재연결을 기다립니다. 영상 창은 Esc/Alt+F4로 닫을 수 있고 화면 연결이 끊기면 정지합니다. 앱 종료 시 출력도 정리합니다.
+프로젝터·암전 제어는 무대 모드 우하단에 있습니다. Windows에서는 검은 화면으로 마우스를 옮기고 **Alt+F4를 눌렀다 놓으면** 블랙스크린만 해제합니다. macOS와 Linux에서는 **암전 OFF**로 해제합니다. 블랙스크린은 Esc·클릭으로 해제하지 않습니다. 연결이 끊기면 검은 창을 숨기고 재연결을 기다립니다. 영상 창은 한 번 클릭한 뒤 Esc나 Alt+F4로 닫을 수 있고 화면 연결이 끊기면 정지합니다. 앱 종료 시 출력도 정리합니다.
 
 SCENE BlackScreen 1.0의 화면 덮기 동작을 통합했으며 Epson PJ·DDC/CI 제어는 포함하지 않습니다. 검정 화면은 프로젝터 전원을 끄거나 광원을 물리적으로 차단하지 않습니다. 실제 공연 장비에서 영상·음향 동기와 연결 변경을 리허설로 확인하세요. 이 개발 환경에서는 실제 보조 프로젝터 출력을 검증하지 않았습니다.
 
 ## 로컬 / 웹·Google을 섞어 사용하기
 
-**앱 설정**에서 음향과 대본 소스를 각각 `local` 또는 `web`으로 지정하고 주소를 저장합니다. 각 패널에서도 로컬/웹 화면을 전환할 수 있어 한쪽만 웹으로 사용할 수 있습니다. 웹 주소를 입력하고 **열기**를 누르면 CustomTkinter 프레임 안의 **tkwebview 0.3.0 / Microsoft Edge WebView2**로 표시합니다.
+**앱 설정**에서 음향과 대본 소스를 각각 `local` 또는 `web`으로 지정하고 주소를 저장합니다. 각 패널에서도 로컬/웹 화면을 전환할 수 있어 한쪽만 웹으로 사용할 수 있습니다. 웹 주소를 입력하고 **열기**를 누르면 패널 안에 표시합니다.
 
-웹 패널은 Chromium 기반 WebView2의 JavaScript·DOM 엔진을 사용합니다. `tkwebview`는 `tkwebview2`의 후속 프로젝트이며 별도 Python JavaScript 엔진 없이 Google 검색·Docs·Drive 같은 웹 페이지를 표시합니다. Google에서 내장 브라우저 로그인을 제한하면 **브라우저에서 열기**를 사용하세요. WebView2 Runtime이 없으면 설치 안내를 표시하며 로컬 기능은 계속 사용할 수 있습니다.
+웹 패널은 **Qt WebView**로 시스템의 엔진(Windows는 Edge WebView2, macOS는 WebKit)을 사용합니다. Linux에서는 주소를 기본 브라우저로 엽니다. Google에서 내장 브라우저 로그인을 제한하면 **브라우저에서 열기**를 사용하세요. WebView2 Runtime이 없으면 설치 안내를 표시하며 로컬 기능은 계속 사용할 수 있습니다.
 
 로그인 없이 읽을 수 있는 Google Docs 공유 링크는 **Google 대본 가져오기**로 텍스트를 내려받아 로컬 뷰어에서 표시·큐를 설정할 수 있습니다. Docs 서식을 가져오거나 Google 원본에 표시를 쓰지는 않습니다. 로그인 전용 문서는 브라우저에서 내려받아 여세요. Drive 음원을 로컬 제어반·대본 큐로 운영하려면 내려받아 음원 폴더에서 선택하세요. 웹 패널의 재생 버튼은 로컬 큐와 자동 연동하지 않습니다.
 
-전역 설정은 `%APPDATA%\SCENE App\settings.json`, 가져온 Google 대본은 그 아래 `Google 대본`에 저장합니다.
+전역 설정 `settings.json`과 가져온 대본 폴더 `Google 대본`은 다음 위치에 저장합니다.
+
+- Windows: `%APPDATA%\SCENE App`
+- macOS: `~/Library/Application Support/SCENE App`
+- Linux: `~/.config/SCENE App`
 
 ## 자동 업데이트와 수동 릴리스
 
-준비 모드 시작 시 최신 정식 릴리스를 확인하며 앱 설정에서 자동 확인을 끌 수 있습니다. 상단 **업데이트 확인 → 업데이트 다운로드 → 앱 종료 후 설치** 순서로 진행합니다. 무대 모드에서는 업데이트를 설치하지 않습니다. 다운로드를 취소할 수 있으며 실제 설치는 버튼을 눌렀을 때 시작합니다.
+준비 모드 시작 시 최신 정식 릴리스를 확인하며 앱 설정에서 자동 확인을 끌 수 있습니다. 상단 **업데이트 확인 → 업데이트 다운로드 → 앱 종료 후 설치** 순서로 진행합니다. 무대 모드에서는 업데이트를 설치하지 않습니다. 다운로드를 취소할 수 있으며 실제 설치는 버튼을 눌렀을 때 시작합니다. macOS와 Linux에서는 새 버전을 알려 주고 **릴리스 페이지 열기**를 제공합니다.
 
-업데이터는 `hyjys/SCENE-App`의 최신 정식 GitHub Release에서 다음 이름을 인식합니다. 태그는 `v1.2`와 같은 숫자 버전을 사용합니다.
+업데이터는 `hyjys/SCENE-App`의 최신 정식 GitHub Release에서 다음 이름을 인식합니다. 태그는 `v2.0`과 같은 숫자 버전을 사용합니다.
 
 - `sceneapp-{version}-windows-x64.exe`
 - `sceneapp-{version}-windows-x64-setup.exe` — 이 저장소의 Inno 출력
+- `sceneapp-{version}-macos-arm64.dmg`
+- `sceneapp-{version}-linux-x86_64.tar.xz`
 
 Inno 설치 파일을 직접 빌드하고 Releases에 올리는 방식을 유지할 수 있습니다. 새 버전의 설치 파일이 없으면 안내 후 나중에 다시 확인합니다. 공식 자산 주소·크기와 제공된 SHA-256을 검사합니다.
 
@@ -199,29 +200,36 @@ Inno 설치 파일을 직접 빌드하고 Releases에 올리는 방식을 유지
 
 ## 소스 실행 및 재빌드
 
-Windows x64, Python 3.15.3, PyInstaller 6.22.3을 사용합니다. 버전은 `requirements-lock.txt`로 고정합니다.
+[uv](https://docs.astral.sh/uv/)로 Python 3.15.3과 의존성을 준비합니다. 버전은 `uv.lock`으로 고정합니다.
 
 ```powershell
-py -3.15.3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt -r requirements-lock.txt
-.\.venv\Scripts\python.exe tools\fetch_runtime.py
-.\.venv\Scripts\python.exe tools\fetch_ffmpeg.py
-.\.venv\Scripts\python.exe tools\fetch_fluidsynth.py
-.\.venv\Scripts\python.exe scene_app.py
-
-# EXE·배포 ZIP·프로젝트 소스 ZIP
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
-# Inno Setup 7 이상으로 설치 EXE도 생성
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -BuildInstaller
-# 의존성 원본 소스 ZIP도 생성
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -BuildInstaller -IncludeDependencySources
-# 필요하면 -InnoCompiler 'C:\...\ISCC.exe' 지정
-
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe tools\verify_releases.py
+uv sync --group build
+uv run tools/fetch_vendor.py          # FFmpeg, Deno, FluidSynth
+uv run scene_app.py
+uv run python -m unittest discover -s tests
 ```
 
-출력은 `sceneapp.exe`, `dist/scene-app.zip`, `dist/SCENE-App-v1.2-source.zip`과 SHA-256 파일입니다. `-BuildInstaller`는 `dist/sceneapp-1.2-windows-x64-setup.exe`와 SHA-256을 추가합니다. `-IncludeDependencySources`는 `third-party-python-sources-v1.2.zip`, `third-party-midi-sources-v1.2.zip`과 FFmpeg 대응 소스 `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`(약 377MB)를 만듭니다. 릴리스에는 바이너리와 해당 프로젝트·의존성 및 네이티브 구성요소의 대응 소스를 함께 제공하세요.
+macOS와 Linux에는 공식 FluidSynth 실행 파일이 없어 C++ 컴파일러로 한 번 빌드합니다.
+
+```bash
+uv run --with cmake --with ninja tools/build_fluidsynth.py
+```
+
+배포본은 [Nuitka](https://nuitka.net/)로 만듭니다. Windows에는 Visual Studio C++ 빌드 도구가, 설치 파일에는 Inno Setup 7 이상이 필요합니다.
+
+```powershell
+uv run --group build tools/build.py --installer   # macOS와 Linux에서는 --installer 없이 실행
+uv run --group build tools/verify_releases.py     # 만든 배포본을 풀어 실제로 실행
+uv run --group build tools/package_sources.py     # 프로젝트와 의존성의 대응 소스
+```
+
+GitHub Actions의 **Build SCENE App**을 실행하면 세 시스템의 배포본과 소스를 한 번에 만듭니다. Windows는 `windows-latest`(AMD64), macOS는 `macos-latest`(ARM64), Linux는 `ubuntu-latest` 위의 `manylinux_2_34` 컨테이너(AMD64)를 사용합니다.
+
+결과는 `dist/`에 SHA-256 파일과 함께 저장합니다. 릴리스에는 배포본과 다음 대응 소스를 함께 제공하세요.
+
+- `SCENE-App-v2.0-source.zip`
+- `third-party-python-sources-v2.0.zip`, `third-party-qt-sources-v2.0.zip`, `third-party-midi-sources-v2.0.zip`
+- `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`(약 377MB)
 
 ## 라이선스와 소스
 

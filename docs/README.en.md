@@ -1,12 +1,20 @@
-# SCENE App v1.2
+# SCENE App v2.0
 
-A Windows 10/11 x64 application for preparing show audio and video and running it on stage. Version 1.2 **repeats a cue** without a gap when a scene runs longer than its music, and can **skip the silence** around a cue while leaving the file alone. Edit mode gains **pitch and speed, equalizer, noise reduction and echo**, and can **mix several recordings as tracks**.
+An application for preparing show audio and video and running it on stage, on **Windows, macOS and Linux**. Version 2.0 has a new interface built with Qt (PySide6). Repeated cues always continue without a gap, and playback moves to the new default output if a sound device disappears. Settings, tags, script orders and script cues of earlier versions are used as they are.
 
-Run `sceneapp-{version}-windows-x64-setup.exe`, or extract all of `scene-app.zip` to a writable folder and run `sceneapp.exe`. Keep `vendor/ffmpeg/` and `vendor/fluidsynth/` beside the app. The distribution includes Python, Deno, FluidSynth, the compressed FluidR3 GM SoundFont, fonts and viewer libraries. Web panels require **Microsoft Edge WebView2 Runtime**. If it is missing, follow the application's guidance to the [official Microsoft download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section).
+| System | File | Start |
+| --- | --- | --- |
+| Windows 10 (1809) or 11, x64 | `sceneapp-{version}-windows-x64-setup.exe`, or `scene-app.zip` without installing | Start menu, or `sceneapp.exe` in a writable folder |
+| macOS 14 or later, Apple silicon | `sceneapp-{version}-macos-arm64.dmg` | Move SCENE App to Applications |
+| Linux x86_64 with glibc 2.34 or later | `sceneapp-{version}-linux-x86_64.tar.xz` | `SCENE-App/sceneapp` |
+
+FFmpeg, Deno, FluidSynth with the FluidR3 GM SoundFont and the fonts are included; keep the folders as they are distributed. The macOS app is not notarized: after the first attempt to open it, choose **System Settings → Privacy & Security → Open Anyway**.
+
+Web pages are drawn by the system's own engine, and none is included. Windows needs the **Microsoft Edge WebView2 Runtime**; if it is missing, follow the application's guidance to the [official download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section). On Linux, pages open in your browser instead.
 
 ## Preparation mode
 
-Enter a cue number and title, then download a URL or convert a local file. MP3 is the default; enable the video toggle for MP4. Audio selects the highest-bitrate audio-only format and uses libmp3lame VBR 2. Video defaults to H.264 libx264, veryslow, CRF 20, with MP3 VBR 2. Global settings offer AMD AMF, NVIDIA NVENC and Intel Quick Sync; they are fast but can produce larger files, and need compatible hardware and drivers.
+Enter a cue number and title, then download a URL or convert a local file. MP3 is the default; enable the video toggle for MP4. Audio selects the highest-bitrate audio-only format and uses libmp3lame VBR 2. Video defaults to H.264 libx264, veryslow, CRF 20, with MP3 VBR 2. Global settings offer AMD AMF, NVIDIA NVENC and Intel Quick Sync on Windows and Linux, and VideoToolbox on macOS; they are fast but can produce larger files, and need compatible hardware and drivers.
 
 To audition a `.mid` or `.midi` file, choose it in **Convert a file to MP3** and click **Preview with FluidR3**. You can preview before entering a cue number or title. Click **Cancel preview** while it is preparing or **Stop preview** during playback. Changing the file, switching modes or starting conversion stops playback.
 
@@ -14,7 +22,7 @@ Selecting MIDI turns off MP4 output. **Convert + save MP3** uses the bundled Flu
 
 Standard MIDI Files in formats 0 and 1 with PPQN timing are supported. [FluidSynth MIDI file parser](https://github.com/FluidSynth/fluidsynth/blob/v2.6.2/src/midi/fluid_midi.c#L335-L354)
 
-`007.50` / `Opening` produces `bgm007.50_Opening.mp3` or `.mp4` in `Downloads` beside the app. Decimal numbers retain their spelling, with up to 12 digits excluding the decimal point. Duplicate names receive `(2)`, `(3)`, etc. Source files remain intact. Jobs provide progress, logs and cancellation. Network cancellation may wait for a request; site restrictions can prevent downloads. Local conversion works offline. Projector and blackout controls are provided in stage mode.
+`007.50` / `Opening` produces `bgm007.50_Opening.mp3` or `.mp4` in `Downloads` beside the app on Windows, or in `SCENE App` inside your Downloads folder on macOS and Linux. Decimal numbers retain their spelling, with up to 12 digits excluding the decimal point. Duplicate names receive `(2)`, `(3)`, etc. Source files remain intact. Jobs provide progress, logs and cancellation. Network cancellation may wait for a request; site restrictions can prevent downloads. Local conversion works offline. Projector and blackout controls are provided in stage mode.
 
 ## BGM and SFX tags
 
@@ -44,13 +52,13 @@ Stage mode opens a maximized window. The left half loads audio and video from th
 
 **SFX over BGM.** Cues tagged **SFX** play without stopping the BGM and can overlap each other; pressing play again restarts one. The SFX strip at the bottom sets their volume and stops them all. The current-track area, and script cues without a target, control the BGM. BGM, untagged cues and video still play one at a time.
 
-**Repeat.** Press **Loop** on a row, or **Repeat cue** below, to play a cue until you stop it. The choice is saved per cue and also works for SFX. Turned on during playback, it continues after the current pass; turned off, the current pass is the last. Passes follow without a gap from a temporary ten-minute copy (about 100 MB), removed when the app closes. Once every ten minutes, or for cues longer than that, returning to the start can pause for about 0.1 s.
+**Repeat.** Press **Loop** on a row, or **Repeat cue** below, to play a cue until you stop it. The choice is saved per cue and also works for SFX. Turned on during playback, it continues after the current pass; turned off, the current pass is the last. Passes follow without a gap.
 
 **Skipping silence.** An app setting makes every cue start where its sound starts, and **Cue settings → Silence at both ends** overrides it per cue. Files are not changed. Positions, including those of seek cues, then count from the new start. Video is not affected.
 
 Default fades are three seconds, 0→100% in and 100→0% out. Global settings define normal volume and fade duration/start/end levels. Right-click a file or use its settings button for overrides; restore global defaults to remove overrides. `.scene-audio.json` in the writable media folder stores them. Application volume does not change the system mixer.
 
-The right half opens TXT, DOCX and PDF scripts. TXT/DOCX use CTkTextbox and python-docx. DOCX paragraph/table text and direct run emphasis/colors are imported, without reproducing Word pagination. PDF uses an adapted CTkPDFViewer/PyMuPDF widget with proportional single-page rendering, navigation and zoom. Select text or drag a PDF rectangle to add highlighting, display color or an audio cue. PDF ink recoloring is a display effect on the selected region.
+The right half opens TXT, DOCX and PDF scripts. DOCX paragraph/table text and direct run emphasis/colors are imported, without reproducing Word pagination. PDF pages are shown one at a time in proportion, with navigation and zoom. Select text or drag a PDF rectangle to add highlighting, display color or an audio cue. PDF ink recoloring is a display effect on the selected region.
 
 Audio cues support play, pause, stop, fade in/out, volume (%) and seeking (seconds). Targets can be cue numbers or filenames; an empty target means the current track. Use the locate button to find a cue in the script and **GO** to execute it. Opening or scrolling a script and selecting a cue do not start playback.
 
@@ -58,33 +66,44 @@ Notes live beside the script in files such as `Script.docx.scene.json`. The orig
 
 ## Projector and blackout
 
-Connect a secondary display and choose **Win+P → Extend**. The stage screen's lower-right controls offer blackout, video selection, pause, resume and stop. Video cues in the list also play on the secondary screen and use per-file volume/fades. Video fades affect image brightness and audio. Enabling blackout stops video.
+Connect a secondary display and extend the desktop to it (**Win+P → Extend** on Windows; turn mirroring off on macOS). The stage screen's lower-right controls offer blackout, video selection, pause, resume and stop. Video cues in the list also play on the secondary screen and use per-file volume/fades. Video fades affect image brightness and audio. Enabling blackout stops video.
 
-The primary monitor is not covered. Internal Windows device DISPLAY2 is preferred among secondary displays; its name may differ from Settings display numbers. Move the pointer over blackout and press/release Alt+F4 to remove only the cover. Esc/clicks do not remove blackout. A disconnected blackout target is hidden until reconnection; a disconnected video target stops playback. The video window supports Esc/Alt+F4. Closing the app clears outputs.
+The primary monitor is not covered. On Windows the internal device DISPLAY2 is preferred among secondary displays; its name may differ from Settings display numbers. There, move the pointer over blackout and press/release Alt+F4 to remove only the cover; on macOS and Linux use Blackout OFF. Esc/clicks do not remove blackout. A disconnected blackout target is hidden until reconnection; a disconnected video target stops playback. After a click, the video window closes with Esc or Alt+F4. Closing the app clears outputs.
 
 Blackout integrates SCENE BlackScreen 1.0 behavior. Epson PJ and DDC/CI are excluded. A black image does not physically block projector light. Actual secondary-projector playback, synchronization, scaling and disconnection still need rehearsal on performance equipment; this development environment has not verified a physical projector output.
 
 ## Independent local/web sources
 
-Set audio and script sources independently in global settings or switch either panel locally. Web panels embed **tkwebview 0.3.0 / Microsoft Edge WebView2** inside CustomTkinter. tkwebview succeeds tkwebview2 and uses Chromium's JavaScript/DOM engine to display Google Search, Docs, Drive and other websites. If Google restricts sign-in from embedded browsers, open the page in your own browser with the button in the panel. Missing WebView2 Runtime produces installation guidance; local features remain available.
+Set audio and script sources independently in global settings or switch either panel locally. Web panels use **Qt WebView** with Edge WebView2 on Windows and WebKit on macOS to display Google Search, Docs, Drive and other websites. Linux opens the address in your browser. If Google restricts sign-in from embedded browsers, open the page in your own browser with the button in the panel. Missing WebView2 Runtime produces installation guidance; local features remain available.
 
 For a Google Docs share link readable without login, the Google script import downloads plain text into the local viewer for annotations/cues. It does not synchronize notes or formatting back to Google. Download private documents through a browser, then open them locally. For local transport and script cues on Drive audio, download media into the selected folder. Web-page playback buttons do not automatically control the local cue engine.
 
-Global configuration is `%APPDATA%\SCENE App\settings.json`; imported Google scripts are in its `Google 대본` subfolder. The interface follows the Windows display language: Korean, or English for every other language.
+Global configuration is `settings.json` in `%APPDATA%\SCENE App` (Windows), `~/Library/Application Support/SCENE App` (macOS) or `~/.config/SCENE App` (Linux); imported Google scripts are in its `Google 대본` subfolder. The interface follows the system's display language: Korean, or English for every other language.
 
 ## Updates and manual releases
 
 Preparation mode can check GitHub's latest stable release on startup; disable this in settings if desired. The header offers check, download and an explicit close-and-install step. Update installation is blocked in stage mode. Downloads can be cancelled and installation never begins merely from a release check.
 
-The updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v1.2` and upload the matching Inno installer manually. The official release location, declared size and available SHA-256 are checked.
+On macOS and Linux the app announces a new version and opens its release page. On Windows the updater reads `hyjys/SCENE-App` Releases and accepts `sceneapp-{version}-windows-x64.exe` and `sceneapp-{version}-windows-x64-setup.exe`. Publish numeric tags such as `v2.0` and upload the matching files manually. The official release location, declared size and available SHA-256 are checked.
 
 `installer/sceneapp.iss` is based on the supplied v0.3 script and preserves AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, lzma2/ultra64 maximum compression, solid compression and separate LZMA process/thread settings.
 
 ## Build and sources
 
-Use Windows x64, Python 3.15.3 and pinned `requirements-build.txt`/`requirements-lock.txt`. See the main README for setup. `build.ps1` builds the EXE, portable ZIP and `dist/SCENE-App-v1.2-source.zip`. `build.ps1 -BuildInstaller` also compiles `dist/sceneapp-1.2-windows-x64-setup.exe` using Inno Setup 7 or newer. Use `-InnoCompiler` to supply an explicit compiler path. `-IncludeDependencySources` adds `third-party-python-sources-v1.2.zip`, `third-party-midi-sources-v1.2.zip` and FFmpeg's `tas-ffmpeg-9.0.2-corresponding-source.tar.xz` (about 377 MB). Artifacts have SHA-256 files.
+[uv](https://docs.astral.sh/uv/) prepares Python 3.15.3 and the dependencies pinned in `uv.lock`.
 
-Run `python -m unittest discover -s tests -v` and `python tools/verify_releases.py` in the build environment. Publish corresponding project, dependency and native-component sources beside the release.
+```
+uv sync --group build
+uv run tools/fetch_vendor.py
+uv run --with cmake --with ninja tools/build_fluidsynth.py   # macOS and Linux only
+uv run scene_app.py
+uv run python -m unittest discover -s tests
+uv run --group build tools/build.py                          # --installer on Windows with Inno Setup 7
+uv run --group build tools/verify_releases.py
+uv run --group build tools/package_sources.py
+```
+
+Releases are compiled with Nuitka. The **Build SCENE App** workflow does this for all three systems on `windows-latest`, `macos-latest` and a `manylinux_2_34` container on `ubuntu-latest`. Results are in `dist/` with SHA-256 files. Publish the project, Python, Qt, MIDI and FFmpeg sources beside the release.
 
 From v1.1, project code is AGPL-3.0-or-later, matching the bundled PyMuPDF/MuPDF (AGPL-3.0). Releases up to v1.0 remain GPL-3.0-or-later. Fonts and dependencies retain their licenses. See LICENSE, licenses/, assets/fonts/OFL.txt and THIRD_PARTY_SOURCES.md.
 

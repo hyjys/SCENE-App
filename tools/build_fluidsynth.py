@@ -66,7 +66,8 @@ def main() -> None:
                    "readline", "sdl3", "systemd", "coreaudio", "coremidi", "framework", "openmp")
         # A static libsndfile does not name what it needs itself, and the linker wants that last.
         codecs = " ".join(str(PREFIX / "lib" / f"lib{name}.a") for name in ("vorbisenc", "vorbis", "FLAC", "opus", "ogg")) + " -lm"
-        cmake(source, "-Denable-libsndfile=ON", "-Dosal=cpp11", f"-DCMAKE_C_STANDARD_LIBRARIES={codecs}", f"-DCMAKE_CXX_STANDARD_LIBRARIES={codecs}", *(f"-Denable-{name}=OFF" for name in drivers))
+        # Its check for Vorbis cannot link a static libsndfile either. The tests render with the SF3 soundfont.
+        cmake(source, "-DSNDFILE_SUPPORTS_VORBIS=1", "-Denable-libsndfile=ON", "-Dosal=cpp11", f"-DCMAKE_C_STANDARD_LIBRARIES={codecs}", f"-DCMAKE_CXX_STANDARD_LIBRARIES={codecs}", *(f"-Denable-{name}=OFF" for name in drivers))
         program.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PREFIX / "bin" / "fluidsynth", program)
     text = subprocess.run([str(program), "--version"], capture_output=True, text=True, check=True).stdout
