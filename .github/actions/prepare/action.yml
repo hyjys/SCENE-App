@@ -1,0 +1,30 @@
+name: Prepare SCENE App
+description: Locked Python environment and the pinned programs for this system
+runs:
+  using: composite
+  steps:
+    - name: Install what Qt loads from the system
+      if: runner.os == 'Linux'
+      shell: bash
+      run: >
+        dnf install -y --setopt=install_weak_deps=False
+        alsa-lib dbus-libs fontconfig freetype glib2 libICE libSM libX11-xcb libdrm libwayland-client libwayland-cursor
+        libwayland-egl libxkbcommon libxkbcommon-x11 mesa-libEGL mesa-libGL mesa-libgbm nss patchelf procps-ng pulseaudio-libs
+        xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm xorg-x11-server-Xvfb
+    - uses: astral-sh/setup-uv@v10.4.2
+      with:
+        enable-cache: true
+    - shell: bash
+      run: uv sync --locked --group build
+    - shell: bash
+      run: uv run --no-sync tools/fetch_vendor.py
+    - name: Reuse FluidSynth
+      if: runner.os != 'Windows'
+      uses: actions/cache@v6.1.0
+      with:
+        path: vendor/fluidsynth/fluidsynth
+        key: fluidsynth-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_fluidsynth.py', 'vendor/midi-sources.json') }}
+    - name: Compile FluidSynth, which upstream only publishes for Windows
+      if: runner.os != 'Windows'
+      shell: bash
+      run: uv run --no-sync --with cmake --with ninja tools/build_fluidsynth.py

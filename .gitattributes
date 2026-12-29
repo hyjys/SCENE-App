@@ -2,8 +2,12 @@
 *.md text eol=lf
 *.json text eol=lf
 *.yml text eol=lf
-*.ps1 text eol=crlf
 *.ttf binary
 *.sf3 binary
 *.tar.gz binary
 assets/fonts/OFL.txt -text -whitespace
+*.toml text eol=lf
+*.lock text eol=lf
+.python-version text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

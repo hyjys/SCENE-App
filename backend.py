@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 import yt_dlp
 from i18n import tr
-from scene_platform import EXE, WINDOWS
+from scene_platform import EXE, MACOS, WINDOWS
 
 
 # Set by Nuitka in a built app.
@@ -63,7 +63,8 @@ class MediaInfo:
 
 def app_dir() -> Path:
     """The folder that holds ``vendor`` and ``assets``: the checkout, or the built app."""
-    return Path(__file__).resolve().parent
+    here = Path(__file__).resolve().parent
+    return here.parent / "Resources" if COMPILED and MACOS else here
 
 
 def downloads_dir() -> Path:

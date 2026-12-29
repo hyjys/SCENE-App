@@ -1,0 +1,271 @@
+"""Build SCENE App with Nuitka and pack it for the system this runs on.
+
+    uv run --group build tools/build.py [--installer]
+
+Windows gets scene-app.zip and, with --installer, the Inno Setup installer;
+macOS a disk image; Linux a tar archive. The result is in dist/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.metadata
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+
+from release import (ARCHIVE, BUILD, DIST, EXECUTABLE, MACOS, RESOURCES, ROOT, SOURCE_URL, STAGE, VERSION, WINDOWS, app_sources,
+                     digest, write_checksum)
+from scene_platform import EXE, TARGET
+
+import fetch_vendor
+
+
+VENDOR = ROOT / "vendor"
+PROGRAMS = ("ffmpeg", "deno", "fluidsynth")
+# Nuitka's runtime is part of the program, so its licence belongs to the notices.
+NOTICE_PACKAGES = ("pyside6-essentials", "pyside6-addons", "shiboken6", "yt-dlp", "yt-dlp-ejs", "brotli", "certifi", "charset-normalizer",
+                   "idna", "mutagen", "pycryptodomex", "requests", "urllib3", "websockets", "python-docx", "pymupdf", "lxml",
+                   "typing-extensions", "nuitka")
+
+
+def run(*command: object, **options) -> subprocess.CompletedProcess:
+    print("+", *command, flush=True)
+    return subprocess.run([str(part) for part in command], check=True, **options)
+
+
+def compile_app() -> None:
+    """Compile to a folder with the program and its libraries, which starts without unpacking."""
+    output = BUILD / "nuitka"
+    options = [
+        "--mode=app" if MACOS else "--mode=standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
+        f"--user-plugin={ROOT / 'tools' / 'nuitka_bytecode.py'}", "--include-package=yt_dlp", "--include-package-data=yt_dlp_ejs",
+        "--include-package-data=docx", "--nofollow-import-to=tkinter", "--nofollow-import-to=PySide6.QtWebEngineCore",
+        # Qt Multimedia only opens sound devices here; FFmpeg is SCENE's own program.
+        "--noinclude-dlls=*webengine*", "--noinclude-dlls=*ffmpegmediaplugin*", "--noinclude-dlls=*windowsmediaplugin*",
+        f"--output-dir={output}", "--output-filename=sceneapp" + EXE, f"--report={BUILD / 'nuitka-report.xml'}",
+        f"--product-name=SCENE App", f"--product-version={VERSION}", f"--file-version={VERSION}",
+        "--company-name=HY Project x SCENE", "--file-description=SCENE App",
+        f"--copyright=AGPL-3.0-or-later, {SOURCE_URL}",
+    ]
+    if not sys.platform.startswith("linux"):
+        options.append("--include-qt-plugins=webview")
+    if WINDOWS:
+        # Nuitka's usual tool cannot read paths with Korean characters.
+        options += ["--windows-console-mode=disable", "--experimental=force-dependencies-pefile"]
+    if MACOS:
+        options += ["--macos-app-name=SCENE App", f"--macos-app-version={VERSION}", "--macos-app-icon=none",
+                    "--macos-signed-app-name=io.github.hyjys.scene-app"]
+    run(sys.executable, "-m", "nuitka", *options, ROOT / "scene_app.py", cwd=ROOT)
+    shutil.rmtree(STAGE.parent, ignore_errors=True)
+    STAGE.parent.mkdir(parents=True)
+    shutil.copytree(output / ("scene_app.app" if MACOS else "scene_app.dist"), STAGE, symlinks=True)
+    if not EXECUTABLE.is_file():
+        raise FileNotFoundError(f"Nuitka did not create {EXECUTABLE}")
+
+
+def place(source: Path, name: str) -> None:
+    """Copy one file into the application's resources."""
+    if not source.is_file() or not source.stat().st_size:
+        raise FileNotFoundError(f"Required distribution file is missing or empty: {source}")
+    target = RESOURCES / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+
+
+def notices() -> str:
+    ffmpeg = VENDOR / "ffmpeg" / ("ffmpeg.exe" if WINDOWS else "bin/ffmpeg")
+    license_text = subprocess.run([str(ffmpeg), "-hide_banner", "-L"], capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", check=True)
+    return (
+        "Bundled third-party tools\n\n"
+        f"SCENE App v{VERSION}: AGPL-3.0-or-later; see LICENSE.\nSource: {SOURCE_URL}\n"
+        "Qt and Qt for Python (PySide6): LGPL-3.0-only; the Qt libraries are separate files that you may replace.\n"
+        "Qt sources: third-party-qt-sources on the same release page.\n"
+        "Nuitka runtime: AGPL-3.0 with the Nuitka Runtime Library Exception; see licenses/nuitka.\n"
+        "yt-dlp Python module: Unlicense; yt-dlp-ejs: Unlicense (bundled JS: MIT/ISC).\n"
+        "Nanum Gothic Regular/Bold: SIL Open Font License 1.1; see assets/fonts/OFL.txt.\n"
+        "python-docx: MIT; lxml: BSD-3-Clause; PyMuPDF / MuPDF: AGPL-3.0-or-later.\n"
+        "Web pages use the system's own engine: Microsoft Edge WebView2 Evergreen Runtime or WebKit. None is included.\n"
+        "FFmpeg build: https://github.com/NevermindNilas/TAS-FFMPEG; see licenses/FFmpeg/LICENSING.md.\n"
+        "FluidSynth: LGPL-2.1-or-later; see licenses/FLUIDSYNTH-LICENSE.txt.\n"
+        "Fluid (R3) GM SoundFont: copyright Frank Wen, MIT; see licenses/FLUIDR3-LICENSE.txt.\n"
+        "MIDI native dependencies: see licenses/MIDI-DEPENDENCY-LICENSES.txt.\n"
+        "Deno: MIT; see licenses/DENO-LICENSE.txt.\n\n"
+        "Exact versions, source locations and build configuration: THIRD_PARTY_SOURCES.md\n\n"
+        "License notice reported by the bundled FFmpeg program:\n" + license_text.stdout + license_text.stderr)
+
+
+def add_system_libraries() -> None:
+    """On Linux Nuitka also copies libraries of the build system: name their packages and add the licences."""
+    lines, licences = [], set()
+    known = {path.name for package in ("PySide6", "shiboken6") for path in (Path(sys.prefix) / "lib").glob(f"python*/site-packages/{package}/**/*.so*")}
+    for library in sorted(STAGE.rglob("*.so*")):
+        if library.name in known or "vendor" in library.parts:
+            continue
+        found = next((path for folder in ("/usr/lib64", "/lib64") for path in Path(folder).glob(library.name)), None)
+        if found is None:
+            continue
+        query = subprocess.run(["rpm", "-qf", "--qf", "%{NAME}|%{VERSION}-%{RELEASE}|%{LICENSE}|%{SOURCERPM}", str(found)],
+                               capture_output=True, text=True)
+        if query.returncode == 0:
+            name, version, license_name, source = query.stdout.split("|")
+            lines.append(f"{library.name}: {name} {version}, {license_name}, source package {source}")
+            licences.add(name)
+    if lines:
+        place_text("licenses/system/README.txt", "Unmodified AlmaLinux 9 libraries. Source packages: https://repo.almalinux.org/vault/\n\n"
+                   + "\n".join(lines) + "\n")
+    for name in licences:
+        for path in (Path("/usr/share/licenses") / name).glob("*"):
+            if path.is_file() and path.stat().st_size:
+                place(path, f"licenses/system/{name}/{path.name}")
+
+
+def place_text(name: str, text: str) -> None:
+    target = RESOURCES / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="\n")
+
+
+def dress() -> None:
+    """Add the fonts, programs, licences and instructions, then record every file."""
+    for name in ("LICENSE", "THIRD_PARTY_SOURCES.md"):
+        place(ROOT / name, name)
+    place(ROOT / "docs" / "SCENE-사용법.txt", "사용법.txt")
+    place(ROOT / "docs" / "README.en.md", "README.en.md")
+    place(ROOT / "docs" / "FFMPEG-SOURCES.md", "docs/FFMPEG-SOURCES.md")
+    for path in (ROOT / "assets" / "fonts").iterdir():
+        place(path, f"assets/fonts/{path.name}")
+    for name in ("DENO-LICENSE.txt", "FLUIDSYNTH-LICENSE.txt", "FLUIDR3-LICENSE.txt", "MIDI-DEPENDENCY-LICENSES.txt"):
+        place(VENDOR / name, f"licenses/{name}")
+    place(VENDOR / "EJS-THIRD-PARTY-LICENSES.txt", "licenses/yt-dlp-ejs/JS-DEPENDENCIES.txt")
+    for name in ("ffmpeg", "deno", "fluidsynth", "midi-sources"):
+        place(VENDOR / f"{name}.json", f"vendor/{name}.json")
+    for name in PROGRAMS:
+        for path in (VENDOR / name).rglob("*"):
+            relative = path.relative_to(VENDOR / name)
+            if path.is_file() and relative.parts[0] not in {"licenses", "share"}:
+                place(path, f"vendor/{name}/{relative.as_posix()}")
+    # Upstream requires its whole licence directory to travel with the binaries.
+    for path in (VENDOR / "ffmpeg" / "licenses").rglob("*"):
+        if path.is_file() and path.stat().st_size:
+            place(path, f"licenses/FFmpeg/{path.relative_to(VENDOR / 'ffmpeg' / 'licenses').as_posix()}")
+    place(VENDOR / "ffmpeg" / "share" / "tas-ffmpeg" / "configure-command.txt", "licenses/FFmpeg/configure-command.txt")
+    for package in NOTICE_PACKAGES:
+        found = 0
+        for source, name in license_files(package):
+            place(source, f"licenses/{package}/{name}")
+            found += 1
+        if not found:
+            raise RuntimeError(f"No installed licence notice for {package}")
+    place(python_license(), "licenses/PYTHON-LICENSE.txt")
+    if sys.platform.startswith("linux"):
+        add_system_libraries()
+        place(ROOT / "installer" / "scene-app.desktop", "scene-app.desktop")
+    place_text("THIRD-PARTY.txt", notices())
+    if MACOS:
+        # Programs inside a bundle are signed before the bundle itself.
+        for path in (RESOURCES / "vendor").rglob("*"):
+            if path.is_file() and (path.suffix == ".dylib" or os.access(path, os.X_OK)):
+                run("codesign", "--force", "--sign", "-", path)
+    files = {path.relative_to(STAGE).as_posix(): {"bytes": path.stat().st_size, "sha256": digest(path)}
+             for path in sorted(STAGE.rglob("*")) if path.is_file() and not path.is_symlink()}
+    place_text("manifest.json", json.dumps({
+        "application": "SCENE App", "version": VERSION, "license": "AGPL-3.0-or-later", "source": SOURCE_URL, "target": TARGET,
+        "python": sys.version.split()[0], "dependencies": {name: importlib.metadata.version(name) for name in NOTICE_PACKAGES},
+        "executable": EXECUTABLE.relative_to(STAGE).as_posix(), "app_sources": app_sources(), "files": files,
+    }, ensure_ascii=False, indent=2) + "\n")
+    if MACOS:
+        run("codesign", "--force", "--sign", "-", STAGE)
+        run("codesign", "--verify", "--deep", "--strict", STAGE)
+
+
+def python_license() -> Path:
+    base = Path(sys.base_prefix)
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    for path in (base / "LICENSE.txt", base / "lib" / version / "LICENSE.txt", base / "LICENSE"):
+        if path.is_file():
+            return path
+    raise FileNotFoundError(f"Python license missing below {base}")
+
+
+def license_files(package: str) -> list[tuple[Path, str]]:
+    distribution = importlib.metadata.distribution(package)
+    found = []
+    for path in distribution.files or ():
+        if not path.name.lower().startswith(("license", "copying", "notice")):
+            continue
+        parts = PurePosixPath(str(path).replace("\\", "/")).parts
+        index = next((index for index, part in enumerate(parts) if part.endswith(".dist-info")), None)
+        relative = PurePosixPath(*parts[index + 1:]) if index is not None else PurePosixPath(*parts)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"Unsafe dependency license path: {path}")
+        source = Path(distribution.locate_file(path))
+        if source.is_file() and source.stat().st_size:
+            found.append((source, relative.as_posix()))
+    return found
+
+
+def pack() -> None:
+    DIST.mkdir(exist_ok=True)
+    ARCHIVE.unlink(missing_ok=True)
+    if MACOS:
+        image = BUILD / "dmg"
+        shutil.rmtree(image, ignore_errors=True)
+        image.mkdir()
+        shutil.copytree(STAGE, image / STAGE.name, symlinks=True)
+        (image / "Applications").symlink_to("/Applications")
+        for name in ("LICENSE", "사용법.txt", "README.en.md"):
+            shutil.copy2(RESOURCES / name, image / name)
+        run("hdiutil", "create", "-volname", f"SCENE App {VERSION}", "-srcfolder", image, "-format", "ULMO", "-ov", ARCHIVE)
+    elif WINDOWS:
+        with zipfile.ZipFile(ARCHIVE, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            for path in sorted(STAGE.rglob("*")):
+                if path.is_file():
+                    archive.write(path, f"{STAGE.name}/{path.relative_to(STAGE).as_posix()}")
+    else:
+        with tarfile.open(ARCHIVE, "w:xz", preset=9) as archive:
+            archive.add(STAGE, STAGE.name)
+    write_checksum(ARCHIVE)
+
+
+def find_inno() -> Path:
+    candidates = [shutil.which("ISCC.exe")] + [
+        Path(os.environ[name]) / folder / "ISCC.exe" for name, folder in (
+            ("ProgramFiles(x86)", "Inno Setup 7"), ("ProgramFiles", "Inno Setup 7"), ("LOCALAPPDATA", "Programs/Inno Setup 7"))
+        if name in os.environ]
+    found = next((Path(path) for path in candidates if path and Path(path).is_file()), None)
+    if found is None:
+        raise FileNotFoundError("Inno Setup 7 이상을 설치하거나 --inno로 ISCC.exe 경로를 지정해 주세요. ZIP 빌드는 완료되었습니다.")
+    return found
+
+
+def build_installer(compiler: Path) -> None:
+    run(compiler, f"/DAppVersion={VERSION}", f"/DStageDir={STAGE}", f"/DReleaseDir={DIST}", ROOT / "installer" / "sceneapp.iss",
+        stdout=subprocess.DEVNULL)
+    write_checksum(DIST / f"sceneapp-{VERSION}-windows-x64-setup.exe")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--installer", action="store_true", help="also create the Windows installer (Inno Setup 7)")
+    parser.add_argument("--inno", type=Path, help="path of ISCC.exe")
+    parser.add_argument("--skip-compile", action="store_true", help="pack the previous Nuitka result again")
+    args = parser.parse_args()
+    for name in PROGRAMS:
+        fetch_vendor.fetch(name)
+    if not args.skip_compile:
+        compile_app()
+    dress()
+    pack()
+    if args.installer:
+        build_installer(args.inno or find_inno())
+
+
+if __name__ == "__main__":
+    main()

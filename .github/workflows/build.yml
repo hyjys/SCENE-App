@@ -1,37 +1,57 @@
-name: Build SCENE App installer and portable release
+name: Build SCENE App
 on: workflow_dispatch
 jobs:
   build:
-    runs-on: windows-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # AlmaLinux 9 has glibc 2.34, the oldest that Qt for Python supports.
+    container: ${{ matrix.container }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest }
+          - { name: macos-arm64, os: macos-latest }
+          - { name: linux-x86_64, os: ubuntu-latest, container: quay.io/pypa/manylinux_2_34_x86_64 }
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15.3'
+      - uses: ./.github/actions/prepare
       - name: Prepare Inno Setup 7
-        shell: powershell
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          $taskCompiler = 'C:\Program Files\Inno Setup 7\ISCC.exe'
-          if (-not (Test-Path -LiteralPath $taskCompiler)) {
-            $taskInnoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
-            Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $taskInnoInstaller
-            $taskSignature = Get-AuthenticodeSignature -LiteralPath $taskInnoInstaller
-            if ($taskSignature.Status -ne 'Valid' -or $taskSignature.SignerCertificate.Subject -notmatch 'Pyrsys B\.V\.') { throw 'Inno Setup publisher verification failed.' }
-            $taskInnoInstall = Start-Process -FilePath $taskInnoInstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru -WindowStyle Hidden
-            if ($taskInnoInstall.ExitCode -ne 0) { throw 'Inno Setup 7 installation failed.' }
+          if (-not (Test-Path -LiteralPath 'C:\Program Files\Inno Setup 7\ISCC.exe')) {
+            $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+            Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+            $signature = Get-AuthenticodeSignature -LiteralPath $installer
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys B\.V\.') { throw 'Inno Setup publisher verification failed.' }
+            $setup = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru -WindowStyle Hidden
+            if ($setup.ExitCode -ne 0) { throw 'Inno Setup 7 installation failed.' }
           }
-      - name: Build SCENE App
-        shell: powershell
-        run: ./build.ps1 -BuildInstaller -IncludeDependencySources
-      - name: Verify frozen SCENE App
-        shell: powershell
-        run: ./.venv/Scripts/python.exe tools/verify_releases.py
+      - name: Build
+        shell: bash
+        run: uv run --no-sync tools/build.py ${{ runner.os == 'Windows' && '--installer' || '' }}
+      - name: Verify the built app
+        shell: bash
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} uv run --no-sync tools/verify_releases.py
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: scene-app-${{ matrix.name }}
+          path: |
+            dist/*
+            build/release-verification.json
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run --locked --group build tools/package_sources.py
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: scene-app-windows-x64
-          path: |
-            dist/*.zip
-            dist/*.tar.xz
-            dist/sceneapp-*-windows-x64*.exe
-            dist/*.sha256
-            build/release-verification.json
+          name: scene-app-sources
+          path: dist/*
