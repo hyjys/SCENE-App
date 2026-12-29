@@ -16,12 +16,12 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from typing import Callable
 from urllib.parse import urlsplit
 
-import yt_dlp
 from i18n import tr
 from scene_platform import EXE, MACOS, WINDOWS
 
@@ -65,6 +65,12 @@ def app_dir() -> Path:
     """The folder that holds ``vendor`` and ``assets``: the checkout, or the built app."""
     here = Path(__file__).resolve().parent
     return here.parent / "Resources" if COMPILED and MACOS else here
+
+
+if COMPILED:
+    # yt-dlp and PyMuPDF are not compiled into the program; see tools/build.py.
+    sys.path.append(str(app_dir() / "packages"))
+import yt_dlp  # noqa: E402
 
 
 def downloads_dir() -> Path:

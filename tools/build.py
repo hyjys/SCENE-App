@@ -31,6 +31,12 @@ import fetch_vendor
 
 VENDOR = ROOT / "vendor"
 PROGRAMS = ("ffmpeg", "deno", "fluidsynth")
+# Two thousand site modules and a hundred thousand generated lines: Nuitka would analyse
+# them for hours without making anything faster, so they stay ordinary Python bytecode.
+BYTECODE_PACKAGES = ("yt_dlp", "pymupdf")
+# What yt-dlp uses when it is there; Nuitka cannot see these imports either.
+YT_DLP_USES = ("brotli", "certifi", "Cryptodome", "mutagen", "requests", "urllib3", "websockets", "yt_dlp_ejs")
+UNWANTED = {"tkinter", "idlelib", "turtle", "test", "lib2to3", "ensurepip", "venv"}
 # Nuitka's runtime is part of the program, so its licence belongs to the notices.
 NOTICE_PACKAGES = ("pyside6-essentials", "pyside6-addons", "shiboken6", "yt-dlp", "yt-dlp-ejs", "brotli", "certifi", "charset-normalizer",
                    "idna", "mutagen", "pycryptodomex", "requests", "urllib3", "websockets", "python-docx", "pymupdf", "lxml",
@@ -48,47 +54,47 @@ def _is_source(name: str) -> bool:
     return spec is not None and spec.name == name and str(spec.origin).endswith(".py")
 
 
-def site_modules() -> tuple[Path, list[str]]:
-    """The folder of yt-dlp's site modules, and what Nuitka has to include for them.
+def package_folder(name: str) -> Path:
+    return Path(importlib.util.find_spec(name).origin).parent
 
-    There are about two thousand of them, and Nuitka would analyse them for hours
-    without making a download any faster. They are placed beside the program as
-    bytecode instead, where Python's own import system finds them.
-    """
-    package = Path(importlib.util.find_spec("yt_dlp").origin).parent
-    folder = package / "extractor"
+
+def bytecode_needs() -> list[str]:
+    """The standard modules that the bytecode packages import, which Nuitka does not see."""
     used = set()
-    for path in folder.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
-                     [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])
-            used.update(name for name in names if name.partition(".")[0] in sys.stdlib_module_names and _is_source(name))
-    for path in package.rglob("*.py"):
-        parts = ("yt_dlp", *path.relative_to(package).with_suffix("").parts)
-        if parts[1] not in {"extractor", "__main__", "__pyinstaller"}:
-            used.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
-    return folder, sorted(used)
+    for package in BYTECODE_PACKAGES:
+        for path in package_folder(package).rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                names = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
+                         [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])
+                used.update(name for name in names if name.partition(".")[0] in sys.stdlib_module_names - UNWANTED and _is_source(name))
+    return sorted(used)
 
 
-def place_site_modules(folder: Path) -> None:
-    code = EXECUTABLE.parent / "yt_dlp" / "extractor"
-    for path in folder.rglob("*.py"):
-        name = path.relative_to(folder)
-        target = code / name.with_suffix(".pyc")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Unchecked: there is no source beside it to compare with.
-        py_compile.compile(str(path), str(target), dfile=f"yt_dlp/extractor/{name.as_posix()}", doraise=True,
-                           invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+def place_bytecode() -> None:
+    """Put the packages where backend.py adds them to the import path."""
+    for package in BYTECODE_PACKAGES:
+        folder = package_folder(package)
+        for path in folder.rglob("*"):
+            name = Path(package) / path.relative_to(folder)
+            target = RESOURCES / "packages" / name
+            if path.suffix == ".py":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # Unchecked: there is no source beside it to compare with.
+                py_compile.compile(str(path), str(target.with_suffix(".pyc")), dfile=name.as_posix(), doraise=True,
+                                   invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+            elif path.suffix in {".pyd", ".dll", ".dylib"} or ".so" in path.suffixes:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
 
 
 def compile_app() -> None:
     """Compile to a folder with the program and its libraries, which starts without unpacking."""
     output = BUILD / "nuitka"
-    folder, modules = site_modules()
     options = [
         "--mode=app" if MACOS else "--mode=standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
-        "--nofollow-import-to=yt_dlp.extractor", *(f"--include-module={name}" for name in modules),
-        "--include-package-data=yt_dlp_ejs", "--include-package-data=docx", "--nofollow-import-to=tkinter", "--nofollow-import-to=PySide6.QtWebEngineCore",
+        *(f"--nofollow-import-to={name}" for name in (*BYTECODE_PACKAGES, "tkinter", "PySide6.QtWebEngineCore")),
+        *(f"--include-module={name}" for name in bytecode_needs()), *(f"--include-package={name}" for name in YT_DLP_USES),
+        "--include-package-data=yt_dlp_ejs", "--include-package-data=docx",
         # Qt Multimedia only opens sound devices here; FFmpeg is SCENE's own program.
         "--noinclude-dlls=*webengine*", "--noinclude-dlls=*ffmpegmediaplugin*", "--noinclude-dlls=*windowsmediaplugin*",
         f"--output-dir={output}", "--output-filename=sceneapp" + EXE, f"--report={BUILD / 'nuitka-report.xml'}",
@@ -110,7 +116,6 @@ def compile_app() -> None:
     shutil.copytree(output / ("scene_app.app" if MACOS else "scene_app.dist"), STAGE, symlinks=True)
     if not EXECUTABLE.is_file():
         raise FileNotFoundError(f"Nuitka did not create {EXECUTABLE}")
-    place_site_modules(folder)
 
 
 def place(source: Path, name: str) -> None:
@@ -178,6 +183,7 @@ def place_text(name: str, text: str) -> None:
 
 def dress() -> None:
     """Add the fonts, programs, licences and instructions, then record every file."""
+    place_bytecode()
     for name in ("LICENSE", "THIRD_PARTY_SOURCES.md"):
         place(ROOT / name, name)
     place(ROOT / "docs" / "SCENE-사용법.txt", "사용법.txt")
@@ -214,8 +220,8 @@ def dress() -> None:
     place_text("THIRD-PARTY.txt", notices())
     if MACOS:
         # Programs inside a bundle are signed before the bundle itself.
-        for path in (RESOURCES / "vendor").rglob("*"):
-            if path.is_file() and (path.suffix == ".dylib" or os.access(path, os.X_OK)):
+        for path in (*(RESOURCES / "vendor").rglob("*"), *(RESOURCES / "packages").rglob("*")):
+            if path.is_file() and (path.suffix in {".dylib", ".so"} or os.access(path, os.X_OK)):
                 run("codesign", "--force", "--sign", "-", path)
     files = {path.relative_to(STAGE).as_posix(): {"bytes": path.stat().st_size, "sha256": digest(path)}
              for path in sorted(STAGE.rglob("*")) if path.is_file() and not path.is_symlink()}

@@ -48,8 +48,8 @@ necessarily contain the sources of every native library in its wheels; the
 native-source references below are also required when preparing a complete
 corresponding-source release.
 
-yt-dlp's site modules are distributed as unmodified CPython bytecode in
-`yt_dlp/extractor/`; the other modules are compiled into the program.
+yt-dlp and PyMuPDF are distributed as unmodified CPython bytecode and libraries in
+`packages/`; the other modules are compiled into the program.
 
 ## Qt and Qt for Python
 

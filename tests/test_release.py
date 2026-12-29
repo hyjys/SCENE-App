@@ -1,5 +1,6 @@
 """Pins and versions that a release depends on."""
 
+import importlib.util
 import json
 import re
 import sys
@@ -43,11 +44,11 @@ class ReleaseTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools"))
         self.addCleanup(sys.path.remove, str(ROOT / "tools"))
         import build
-        folder, modules = build.site_modules()
-        self.assertTrue((folder / "youtube").exists() or (folder / "youtube.py").exists())
-        self.assertLessEqual({"xml.etree.ElementTree", "yt_dlp", "yt_dlp.jsinterp", "yt_dlp.networking.impersonate"}, set(modules))
-        self.assertFalse([name for name in modules if name.startswith("yt_dlp.extractor")])
-        self.assertFalse([name for name in modules if not re.fullmatch(r"[A-Za-z_][\w.]*", name)])
+        modules = build.bytecode_needs()
+        self.assertLessEqual({"xml.etree.ElementTree", "http.cookiejar", "optparse"}, set(modules))
+        self.assertFalse([name for name in modules if not re.fullmatch(r"[A-Za-z_][\w.]*", name) or name.startswith("tkinter")])
+        for name in build.YT_DLP_USES:  # A renamed package would silently be left out.
+            self.assertIsNotNone(importlib.util.find_spec(name), name)
 
 
 if __name__ == "__main__":
