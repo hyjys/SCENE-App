@@ -9,10 +9,13 @@ macOS a disk image; Linux a tar archive. The result is in dist/.
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -39,13 +42,53 @@ def run(*command: object, **options) -> subprocess.CompletedProcess:
     return subprocess.run([str(part) for part in command], check=True, **options)
 
 
+def _is_source(name: str) -> bool:
+    """Leave out what is part of the interpreter, and other names of a module such as os.path."""
+    spec = importlib.util.find_spec(name)
+    return spec is not None and spec.name == name and str(spec.origin).endswith(".py")
+
+
+def site_modules() -> tuple[Path, list[str]]:
+    """The folder of yt-dlp's site modules, and what Nuitka has to include for them.
+
+    There are about two thousand of them, and Nuitka would analyse them for hours
+    without making a download any faster. They are placed beside the program as
+    bytecode instead, where Python's own import system finds them.
+    """
+    package = Path(importlib.util.find_spec("yt_dlp").origin).parent
+    folder = package / "extractor"
+    used = set()
+    for path in folder.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
+                     [node.module] if isinstance(node, ast.ImportFrom) and not node.level else [])
+            used.update(name for name in names if name.partition(".")[0] in sys.stdlib_module_names and _is_source(name))
+    for path in package.rglob("*.py"):
+        parts = ("yt_dlp", *path.relative_to(package).with_suffix("").parts)
+        if parts[1] not in {"extractor", "__main__", "__pyinstaller"}:
+            used.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    return folder, sorted(used)
+
+
+def place_site_modules(folder: Path) -> None:
+    code = EXECUTABLE.parent / "yt_dlp" / "extractor"
+    for path in folder.rglob("*.py"):
+        name = path.relative_to(folder)
+        target = code / name.with_suffix(".pyc")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Unchecked: there is no source beside it to compare with.
+        py_compile.compile(str(path), str(target), dfile=f"yt_dlp/extractor/{name.as_posix()}", doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+
+
 def compile_app() -> None:
     """Compile to a folder with the program and its libraries, which starts without unpacking."""
     output = BUILD / "nuitka"
+    folder, modules = site_modules()
     options = [
         "--mode=app" if MACOS else "--mode=standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
-        f"--user-plugin={ROOT / 'tools' / 'nuitka_bytecode.py'}", "--include-package=yt_dlp", "--include-package-data=yt_dlp_ejs",
-        "--include-package-data=docx", "--nofollow-import-to=tkinter", "--nofollow-import-to=PySide6.QtWebEngineCore",
+        "--nofollow-import-to=yt_dlp.extractor", *(f"--include-module={name}" for name in modules),
+        "--include-package-data=yt_dlp_ejs", "--include-package-data=docx", "--nofollow-import-to=tkinter", "--nofollow-import-to=PySide6.QtWebEngineCore",
         # Qt Multimedia only opens sound devices here; FFmpeg is SCENE's own program.
         "--noinclude-dlls=*webengine*", "--noinclude-dlls=*ffmpegmediaplugin*", "--noinclude-dlls=*windowsmediaplugin*",
         f"--output-dir={output}", "--output-filename=sceneapp" + EXE, f"--report={BUILD / 'nuitka-report.xml'}",
@@ -67,6 +110,7 @@ def compile_app() -> None:
     shutil.copytree(output / ("scene_app.app" if MACOS else "scene_app.dist"), STAGE, symlinks=True)
     if not EXECUTABLE.is_file():
         raise FileNotFoundError(f"Nuitka did not create {EXECUTABLE}")
+    place_site_modules(folder)
 
 
 def place(source: Path, name: str) -> None:

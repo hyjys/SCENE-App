@@ -1,4 +1,4 @@
-"""Sound effects for a part of an edited cue, without Tk.
+"""Sound effects for a part of an edited cue, without an interface.
 
 An effect renders the chosen part once through FFmpeg into a new ``Source`` and
 puts it in the timeline. Nothing already there is changed, so undo stays free and

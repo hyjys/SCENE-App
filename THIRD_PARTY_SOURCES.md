@@ -1,16 +1,16 @@
-# Third-party source and redistribution information — v1.2
+# Third-party source and redistribution information — v2.0
 
 The application code is AGPL-3.0-or-later, copyright (C) 2026 hyjys.
 Releases up to and including 1.0 were published under GPL-3.0-or-later.
 Project source, build scripts, font assets and tests:
-https://github.com/hyjys/SCENE-App/tree/v1.2
+https://github.com/hyjys/SCENE-App/tree/v2.0
 Release archives (binaries, project source and dependency source):
-https://github.com/hyjys/SCENE-App/releases/tag/v1.2
+https://github.com/hyjys/SCENE-App/releases/tag/v2.0
 
 External components retain their own copyright and license. Each portable ZIP
 includes LICENSE, licenses/, and the original Nanum Gothic OFL notice. The
 manifest records the exact component versions and distributed file hashes.
-`SCENE-App-v1.2-source.zip` includes the application sources, build scripts, tests,
+`SCENE-App-v2.0-source.zip` includes the application sources, build scripts, tests,
 font assets and dependency manifests. The FFmpeg corresponding source is a separate
 release file, described below.
 The separately supplied Python source ZIP below contains the pinned PyPI sources.
@@ -18,17 +18,14 @@ No third-party license is replaced by the application's AGPL notice.
 
 ## Python packages
 
-`third-party-python-sources-v1.2.zip` on the same release contains the original
+`third-party-python-sources-v2.0.zip` on the same release contains the original
 source distributions for the versions below, with an upstream URL and verified
-SHA-256 for each file. `tools/package_dependency_sources.py` recreates this ZIP.
+SHA-256 for each file. `tools/package_sources.py` recreates this ZIP from `uv.lock`.
 Use each PyPI release page's "Download files" / source distribution for an
-independent copy. Build this application using README.md and requirements-lock.txt.
+independent copy. Build this application using README.md, pyproject.toml and uv.lock.
 
 | Component | Version | License | Exact release/source |
 | --- | --- | --- | --- |
-| CustomTkinter | 6.0.0 | MIT | https://pypi.org/project/customtkinter/6.0.0/#files |
-| darkdetect | 0.8.0 | BSD-3-Clause | https://pypi.org/project/darkdetect/0.8.0/#files |
-| packaging | 26.4 | Apache-2.0 or BSD-2-Clause | https://pypi.org/project/packaging/26.4/#files |
 | yt-dlp | 2026.12.12 | Unlicense | https://pypi.org/project/yt-dlp/2026.12.12/#files |
 | yt-dlp-ejs | 0.9.0 | Unlicense; bundled JS: MIT/ISC | https://pypi.org/project/yt-dlp-ejs/0.9.0/#files |
 | Brotli | 1.2.1 | MIT | https://pypi.org/project/brotli/1.2.1/#files |
@@ -44,26 +41,41 @@ independent copy. Build this application using README.md and requirements-lock.t
 | lxml | 6.2.1 | BSD-3-Clause; bundled XML libraries retain their notices | https://pypi.org/project/lxml/6.2.1/#files |
 | typing_extensions | 4.16.0 | PSF-2.0 | https://pypi.org/project/typing_extensions/4.16.0/#files |
 | PyMuPDF | 1.28.2 | AGPL-3.0; commercial alternative not used | https://pypi.org/project/PyMuPDF/1.28.2/#files |
-| Pillow | 13.0.0 | MIT-CMU; bundled image libraries retain their notices | https://pypi.org/project/Pillow/13.0.0/#files |
-| tkwebview | 0.3.0 | MIT; bundled webview DLL: MIT | https://pypi.org/project/tkwebview/0.3.0/#files |
-| PyInstaller bootloader | 6.22.3 | GPL with bootloader exception | https://pypi.org/project/pyinstaller/6.22.3/#files |
-| pyinstaller-hooks-contrib | 2026.11 | Apache-2.0 | https://pypi.org/project/pyinstaller-hooks-contrib/2026.11/#files |
+| Nuitka (compiler; its runtime is part of the program) | 4.4.4 | AGPL-3.0 with the Nuitka Runtime Library Exception | https://pypi.org/project/nuitka/4.4.4/#files |
 
-The source archive is generated when `build.ps1 -IncludeDependencySources` or
-the source-packaging tool is run. Publish its output beside the binaries. A
-PyPI source distribution alone does not necessarily contain the sources of
-every native library in its wheels; the native-source references below are
-also required when preparing a complete corresponding-source release.
+Publish the ZIP beside the binaries. A PyPI source distribution alone does not
+necessarily contain the sources of every native library in its wheels; the
+native-source references below are also required when preparing a complete
+corresponding-source release.
+
+yt-dlp's site modules are distributed as unmodified CPython bytecode in
+`yt_dlp/extractor/`; the other modules are compiled into the program.
+
+## Qt and Qt for Python
+
+The interface uses PySide6 6.12.1 and the Qt 6.12.1 libraries of the
+`pyside6-essentials`, `pyside6-addons` and `shiboken6` wheels, unmodified, under
+LGPL-3.0-only. They are separate library files in the application folder, which may
+be replaced with compatible builds of your own. Qt WebEngine (Chromium) is neither a
+dependency nor part of any release.
+
+`third-party-qt-sources-v2.0.zip` on the same release holds the upstream source
+archives of Qt Base, Qt Declarative, Qt Multimedia, Qt SVG, Qt WebView, Qt Shader
+Tools and Qt for Python. `vendor/qt-sources.json` records their URLs, sizes and
+SHA-256 values. The Qt archives contain the notices of the third-party code in Qt.
+
+- [Qt 6.12.1 source archives](https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/)
+- [Building Qt from source](https://doc.qt.io/qt-6/build-sources.html)
+- [Building Qt for Python](https://doc.qt.io/qtforpython-6/building_from_source/index.html)
+
+## System web engines
+
+Qt WebView shows pages with the engine that belongs to the system: Microsoft Edge
+WebView2 on Windows, whose Evergreen Runtime is installed separately under
+[Microsoft's terms](https://developer.microsoft.com/microsoft-edge/webview2/#download-section),
+and WebKit on macOS. No browser engine is distributed.
 
 ## PDF viewer and MuPDF
-
-`scene_script.py` contains a maintained adaptation of the CustomTkinter +
-PyMuPDF rendering approach from [CTkPDFViewer](https://github.com/Akascape/CTkPDFViewer),
-copyright (c) 2023 Akash Bora, MIT. It adds lazy single-page rendering, main-thread
-Tk widget updates, proportional pages, rectangle selections and sidecar notes.
-The upstream MIT notice is retained in the module and
-`docs/CTkPDFViewer-LICENSE.txt`. The reference was the upstream `main` source;
-an exact upstream commit was not recorded, so no commit-level provenance is claimed.
 
 PyMuPDF 1.28.2 and the installed MuPDF engine report version 1.28.2. They are used
 under AGPL-3.0, not a proprietary Artifex license. Their AGPL notice is in the
@@ -86,52 +98,30 @@ Keep that archive and the relevant build instructions with the release's
 corresponding sources; do not describe the PyPI-only archive as a complete
 MuPDF source archive. Byte-for-byte reconstruction of upstream wheels is not claimed.
 
-## tkwebview and Microsoft Edge WebView2
+## Python and system libraries
 
-The application embeds tkwebview 0.3.0, copyright (c) 2025 Smart-Space, under
-the MIT license. Its native `webview.dll` is based on Smart-Space's MIT-licensed
-webview fork and uses the installed Microsoft Edge WebView2 Runtime for Chromium
-rendering and JavaScript. The Python package and its DLL are bundled; the
-WebView2 Runtime is installed separately from Microsoft and retains Microsoft's
-own terms. The `pywebview` and `pythonnet` packages are not required.
-
-- [tkwebview 0.3.0 source distribution and wheel](https://pypi.org/project/tkwebview/0.3.0/#files).
-- [tkwebview Python sources and MIT notice](https://github.com/Smart-Space/tkwebview).
-- [Native webview fork, C++ sources and build files](https://github.com/Smart-Space/webview)
-  and its [MIT notice](https://github.com/Smart-Space/webview/blob/main/LICENSE).
-- [Original webview project](https://github.com/webview/webview) and
-  [webviewpy](https://github.com/HIllya51/webviewpy), identified by tkwebview's
-  upstream documentation as the basis of its wrapper and native library.
-- [Microsoft Edge WebView2 Runtime download](https://developer.microsoft.com/microsoft-edge/webview2/#download-section).
-
-The tkwebview PyPI source distribution contains Python wrappers and prebuilt
-Windows DLLs; it does not contain the DLL's C++ sources. Preserve the Python and
-native MIT notices, and supply the native fork's source/build material alongside
-the PyPI sources when preparing a complete corresponding-source release. The
-upstream fork link does not independently establish the exact commit used for
-the wheel's prebuilt DLL; byte-for-byte reconstruction is not claimed.
-
-## Python and Tcl/Tk
-
-The Windows executable embeds unmodified CPython 3.15.3 and its bundled Tcl/Tk 9.0.4.
-The Python license (including incorporated third-party notices) is included as
-licenses/PYTHON-LICENSE.txt; Tcl/Tk notices are under licenses/ as available in
-the Python installation. CPython source and Windows build instructions:
+The programs embed CPython 3.15.3: python.org's build on Windows, and the builds of
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone) on
+macOS and Linux. The Python license, including incorporated third-party notices, is
+`licenses/PYTHON-LICENSE.txt`. CPython source and build instructions:
 https://www.python.org/downloads/release/python-3153/
 https://github.com/python/cpython/tree/v3.15.3
-https://github.com/python/cpython/blob/v3.15.3/PCbuild/readme.txt
-Tcl/Tk dependency versions, sources and build scripts:
+Versions, sources and build scripts of the libraries inside those builds:
 https://github.com/python/cpython/blob/v3.15.3/PCbuild/get_externals.bat
-https://github.com/python/cpython-source-deps
+https://github.com/astral-sh/python-build-standalone
+
+The Linux archive also contains unmodified AlmaLinux 9 libraries that the program
+needs. `licenses/system/README.txt` names the package, version, license and source
+package of each one; their sources are at https://repo.almalinux.org/vault/.
 
 ## Deno
 
-Deno 2.9.8 Windows x64, unmodified, MIT. Original LICENSE.md is distributed as
-licenses/DENO-LICENSE.txt. Exact binary URL and SHA-256 are in vendor/runtime.json.
+Deno 2.9.8 for Windows x64, macOS arm64 and Linux x86_64, unmodified, MIT. Original LICENSE.md is distributed as
+licenses/DENO-LICENSE.txt. Exact binary URLs and SHA-256 values are in vendor/deno.json.
 Source: https://github.com/denoland/deno/tree/v2.9.8
 Source archive: https://github.com/denoland/deno/archive/refs/tags/v2.9.8.tar.gz
 Build instructions: https://docs.deno.com/runtime/contributing/building_from_source/
-Fetch/rebuild integration: tools/fetch_runtime.py and build.ps1.
+Fetch integration: tools/fetch_vendor.py.
 
 ## Nanum Gothic
 
@@ -142,23 +132,28 @@ project's source archive; upstream: https://github.com/google/fonts/tree/main/of
 
 ## FFmpeg
 
-SCENE App runs `vendor/ffmpeg/ffmpeg.exe` as a separate program. It is the
-unmodified win64 shared build of [TAS-FFMPEG](https://github.com/NevermindNilas/TAS-FFMPEG)
+SCENE App runs the FFmpeg in `vendor/ffmpeg/` as a separate program. It is the
+unmodified shared build for win64, macos-arm64 or linux64 of [TAS-FFMPEG](https://github.com/NevermindNilas/TAS-FFMPEG)
 v9.0.2-1, licensed GPL-2.0-or-later as a whole. Upstream's complete notices are in
 `licenses/FFmpeg/`, and the build's configure command is
 `licenses/FFmpeg/configure-command.txt`. The complete corresponding source is on the
 same release as `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`. Checksums, revisions
 and rebuilding are described in docs/FFMPEG-SOURCES.md; vendor/ffmpeg.json and
-tools/fetch_ffmpeg.py provide a reproducible download.
+tools/fetch_vendor.py provide a reproducible download.
 
 ## FluidSynth and Fluid (R3) GM SoundFont
 
-SCENE App invokes the official FluidSynth 2.6.2 Windows x64 command-line
-program as a subprocess. The portable and installed applications include
+SCENE App invokes the FluidSynth 2.6.2 command-line program as a subprocess. On
+Windows it is upstream's official x64 program, and the applications include
 `fluidsynth.exe`, `libfluidsynth-3.dll` and `sndfile.dll` in `vendor/fluidsynth/`.
 FluidSynth is LGPL-2.1-or-later. Its notice is in `licenses/FLUIDSYNTH-LICENSE.txt`.
 The original binary archive, source and payload SHA-256 values are pinned in
-`vendor/fluidsynth.json`. `tools/fetch_fluidsynth.py` prepares this directory.
+`vendor/fluidsynth.json`. `tools/fetch_vendor.py` prepares this directory.
+
+Upstream publishes no command-line program for macOS and Linux.
+`tools/build_fluidsynth.py` compiles one there, unmodified, with static libsndfile,
+Ogg, Vorbis, FLAC and Opus from the sources in the MIDI source archive. The object
+files can be relinked with that script and a changed FluidSynth source.
 
 - [FluidSynth 2.6.2 release and sources](https://github.com/FluidSynth/fluidsynth/releases/tag/v2.6.2).
 - [FluidSynth Windows build recipe](https://github.com/FluidSynth/fluidsynth/blob/v2.6.2/.github/workflows/windows.yml),
@@ -186,8 +181,8 @@ the samples with Ogg Vorbis. The SF3 went from 148,398,306 to 26,965,698 bytes
 and retains the bank, program and preset names. The conversion settings and
 checksums are in `vendor/fluidsynth.json`.
 
-`build.ps1 -IncludeDependencySources` also creates
-`third-party-midi-sources-v1.2.zip`. Publish it with the binary ZIP and installer.
+`tools/package_sources.py` also creates
+`third-party-midi-sources-v2.0.zip`. Publish it with the binary ZIP and installer.
 It includes the unmodified upstream SoundFont and FluidSynth sources,
 dependency sources, vcpkg recipes and licenses. `vendor/midi-sources.json`
 records the archive URLs, lengths and SHA-256 values.

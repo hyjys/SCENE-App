@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -109,6 +110,7 @@ class ReplacementTests(FolderCase):
             library.restore_media(change)
         self.assertEqual((path.read_bytes(), change.backup.read_bytes()), (b"edited elsewhere", b"original"))
 
+    @unittest.skipUnless(sys.platform == "win32", "Only Windows locks a file that is open")
     def test_locked_original_reports_and_stays(self):
         path, new = self.file("a.mp3"), self.file("work/new.mp3", b"converted")
         with patch.object(library.time, "sleep"), path.open("rb"), self.assertRaisesRegex(AppError, "사용 중"):
