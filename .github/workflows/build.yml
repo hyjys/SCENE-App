@@ -70,10 +70,18 @@ jobs:
         with: { name: scene-app-linux-x86_64 }
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb fuse3 libegl1 libgl1 libxcb-cursor0 libnss3 libasound2t64
+          sudo apt-get install -y -qq xvfb fuse3 libegl1 libgl1 libasound2t64 libpulse0
           image=$(ls dist/*.AppImage)
           chmod +x "$image"
           test_app() { local status=0; rm -f report.json; timeout 180 xvfb-run -a "$image" --self-test "$PWD/report.json" || status=$?; cat report.json; return ${status:-0}; }
+          echo "::group::Ubuntu 22.04 with nothing but what every desktop has"
+          docker run --rm --shm-size=1g -v "$PWD/dist:/dist:ro" -e QTWEBENGINE_DISABLE_SANDBOX=1 ubuntu:22.04 bash -c '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb xauth \
+              libegl1 libgl1 libgbm1 libdrm2 libasound2 libpulse0 libglib2.0-0 libfontconfig1 libfreetype6 libdbus-1-3 libx11-6 libx11-xcb1 \
+              libgssapi-krb5-2 libwayland-client0 libudev1 libexpat1 >/dev/null
+            useradd -m scene && cp /dist/*.AppImage /home/scene/scene.AppImage && chmod 755 /home/scene/scene.AppImage
+            su scene -c "cd; xvfb-run -a ./scene.AppImage --appimage-extract-and-run --self-test report.json; status=\$?; cat report.json; exit \$status"'
+          echo "::endgroup::"
           echo "::group::Restricted user namespaces: SCENE explains it and does not crash"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
           if test_app; then echo "The sandbox was expected to be blocked"; exit 1; fi

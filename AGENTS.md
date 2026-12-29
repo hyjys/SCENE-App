@@ -86,6 +86,7 @@ uv run --group build tools/package_sources.py
 - `yt_dlp`와 `pymupdf`는 자동 생성 코드가 많아 Nuitka가 분석하는 데 몇 시간이 걸린다. 그래서 컴파일하지 않고 `packages/`에 `.pyc`로 넣으며 `backend.py`가 import 경로에 더한다. 두 패키지가 쓰는 표준 라이브러리는 `build.bytecode_needs()`가 찾아 포함하고, yt-dlp가 선택적으로 쓰는 외부 패키지는 `YT_DLP_USES`에 적는다.
 - `--installer`에는 Inno Setup 7 이상이 필요하며 `--inno`로 `ISCC.exe`를 지정할 수 있다. `installer/sceneapp.iss`의 기존 AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, 사용자별 기본 설치, `lzma2/ultra64`, solid 압축, 별도 LZMA 프로세스와 블록 스레드 4개를 유지한다. 설치 폴더의 `Downloads`는 사용자 파일이므로 지우지 않는다.
 - macOS 앱은 임시(ad-hoc) 서명만 하고 공증하지 않는다.
+- Nuitka는 Linux의 시스템 라이브러리를 거의 넣지 않는다. `build.add_linux_libraries()`가 어느 데스크톱에나 있는 것(`HOST_LIBRARIES`)을 뺀 나머지를 모두 넣는다. 빌드 컨테이너에는 필요한 것이 다 있어 그 안의 검증만으로는 빠진 것이 드러나지 않는다.
 - AppImage는 고정한 type2-runtime(`vendor/appimage.json`) 뒤에 `mksquashfs` 결과를 이어 붙여 만든다. `build.yml`의 `appimage` 작업이 빌드 컨테이너가 아닌 Ubuntu에서 일반 계정과 샌드박스로 실행해 본다.
 - 아이콘은 `ui_theme.draw_icon`이 그린다. 바꾸면 `uv run --with pillow tools/make_icons.py`로 `installer/`의 파일을 다시 만든다.
 - 업데이터는 `hyjys/SCENE-App`의 숫자 버전 정식 릴리스를 확인한다. Windows는 `sceneapp-{version}-windows-x64.exe`와 `…-windows-x64-setup.exe`를 받아 설치하고, macOS와 Linux는 `sceneapp-{version}-macos-arm64.dmg`, `sceneapp-{version}-linux-x86_64.tar.xz`·`.AppImage`가 있으면 릴리스 페이지를 연다. 공식 자산 URL, 크기, 제공된 SHA-256 검사를 유지한다. 설치는 준비 모드에서 사용자가 명시적으로 시작한다.

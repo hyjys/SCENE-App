@@ -199,7 +199,7 @@ def add_system_libraries() -> None:
             lines.append(f"{library.name}: {name} {version}, {license_name}, source package {source}")
             licences.add(name)
     if lines:
-        place_text("licenses/system/README.txt", "Unmodified AlmaLinux 9 libraries. Source packages: https://repo.almalinux.org/vault/\n\n"
+        place_text("licenses/system/README.txt", "AlmaLinux 9 libraries, unmodified except for their search path. Source packages: https://repo.almalinux.org/vault/\n\n"
                    + "\n".join(lines) + "\n")
     for name in licences:
         for path in (Path("/usr/share/licenses") / name).glob("*"):
@@ -207,15 +207,48 @@ def add_system_libraries() -> None:
                 place(path, f"licenses/system/{name}/{path.name}")
 
 
-def add_nss() -> None:
-    """Chromium's NSS loads these by name from beside libnss3, so nothing shows Nuitka that they belong to it."""
-    folder = next(STAGE.rglob("libnss3.so"), None)
-    if folder is None:
-        return
-    for pattern in ("libsoftokn3", "libfreebl3", "libfreeblpriv3", "libnssckbi", "libnssdbm3", "libsqlite3"):
-        for path in Path("/usr/lib64").glob(pattern + ".*"):
-            if path.suffix in {".so", ".chk"} or path.name == "libsqlite3.so.0":
-                shutil.copy2(path, folder.parent / path.name)
+# Every Linux desktop has these, and drivers, sound and fonts only work with its own.
+HOST_LIBRARIES = {
+    "ld-linux-x86-64", "libc", "libm", "libdl", "libpthread", "librt", "libresolv", "libutil", "libmvec",
+    "libstdc++", "libgcc_s", "libGL", "libEGL", "libgbm", "libdrm", "libX11", "libX11-xcb", "libxcb", "libwayland-client",
+    "libfontconfig", "libfreetype", "libexpat", "libz", "libasound", "libpulse", "libdbus-1", "libudev", "libgssapi_krb5",
+    "libglib-2.0", "libgthread-2.0"}
+# Without a screen of its own, a debugger or Qt PDF, SCENE never loads these.
+UNUSED_PLUGINS = ("libqeglfs*", "libqlinuxfb*", "libqminimal*", "libqvkkhrdisplay*", "libqvnc*", "libqpdf*", "*-server.so")
+# Loaded only where the desktop brings what they need; Qt goes on without them.
+OPTIONAL_PLUGINS = {"libqgtk3.so", "libcupsprintersupport.so"}
+
+
+def _needed(path: Path) -> list[str]:
+    return subprocess.run(["patchelf", "--print-needed", str(path)], capture_output=True, text=True, check=True).stdout.split()
+
+
+def add_linux_libraries() -> None:
+    """Nuitka leaves out what it takes for part of the system, but systems differ: complete the application."""
+    for pattern in UNUSED_PLUGINS:
+        for path in (STAGE / "PySide6" / "qt-plugins").rglob(pattern):
+            path.unlink()
+    waiting = [path for path in STAGE.rglob("*") if path.is_file() and "vendor" not in path.relative_to(STAGE).parts
+               and path.name not in OPTIONAL_PLUGINS and path.open("rb").read(4) == b"\x7fELF"]
+    present = {path.name for path in STAGE.rglob("*")}
+    # Chromium's NSS loads these by name from beside libnss3, so nothing shows that they belong to it.
+    wanted = {"libsoftokn3.so", "libfreebl3.so", "libfreeblpriv3.so"}
+    while waiting or wanted:
+        while waiting:
+            wanted.update(_needed(waiting.pop()))
+        for name in sorted(wanted):
+            if name in present or name.partition(".so")[0] in HOST_LIBRARIES:
+                continue
+            source = Path("/usr/lib64") / name
+            if not source.is_file():
+                raise FileNotFoundError(f"The application needs {name}, which this system does not have")
+            target = STAGE / name
+            shutil.copy2(source.resolve(), target)
+            target.chmod(0o755)
+            run("patchelf", "--set-rpath", "$ORIGIN", target)
+            present.add(name)
+            waiting.append(target)
+        wanted.clear()
 
 
 def place_text(name: str, text: str) -> None:
@@ -260,7 +293,7 @@ def dress() -> None:
             raise RuntimeError(f"No installed licence notice for {package}")
     place(python_license(), "licenses/PYTHON-LICENSE.txt")
     if LINUX:
-        add_nss()
+        add_linux_libraries()
         add_system_libraries()
         for name in ("scene-app.desktop", "scene-app.png", "scene-app.apparmor"):
             place(ROOT / "installer" / name, name)

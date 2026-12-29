@@ -135,7 +135,7 @@ Versions, sources and build scripts of the libraries inside those builds:
 https://github.com/python/cpython/blob/v3.15.3/PCbuild/get_externals.bat
 https://github.com/astral-sh/python-build-standalone
 
-The Linux archive also contains unmodified AlmaLinux 9 libraries that the program
+The Linux releases also contain AlmaLinux 9 libraries, unmodified except for their search path, that the program
 needs. `licenses/system/README.txt` names the package, version, license and source
 package of each one; their sources are at https://repo.almalinux.org/vault/.
 
