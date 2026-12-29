@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tarfile
 import threading
+import time
 import traceback
 import uuid
 import xml.etree.ElementTree as ET
@@ -133,7 +134,7 @@ def verify_mp3(path: Path, ffmpeg: str, environment: dict[str, str]) -> dict:
     require(path.is_file() and path.stat().st_size > 0, f"No MP3 output: {path}")
     result = run([ffmpeg, "-hide_banner", "-nostdin", "-i", str(path), "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"],
                  cwd=path.parent, environment=environment, timeout=20)
-    streams = [line for line in result.stderr.split("Output #")[0].splitlines() if line.strip().startswith("Stream #")]
+    streams = [line for line in re.split("Stream mapping:|Output #", result.stderr)[0].splitlines() if line.strip().startswith("Stream #")]
     require(len(streams) == 1 and "Audio: mp3" in streams[0], f"Expected one MP3 audio stream: {path}\n{result.stderr}")
     peak = re.search(r"max_volume:\s+(-?\d+(?:\.\d+)?) dB", result.stderr)
     require(peak is not None and float(peak[1]) > -60, f"Silent output: {path}")
@@ -189,6 +190,32 @@ def verify_workflows(app_root: Path, manifest: dict, work_dir: Path, environment
     return results
 
 
+def verify_installer(previous: Path, manifest: dict, work_dir: Path, environment: dict[str, str]) -> dict:
+    """Install the previous version, then this one over it, run it and remove it."""
+    require(WINDOWS and os.environ.get("GITHUB_ACTIONS") == "true", "This would replace an installed SCENE App: only for GitHub Actions")
+    folder, setup = work_dir / "설치 SCENE App", DIST / f"sceneapp-{VERSION}-windows-x64-setup.exe"
+    silent = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+    for number, program in enumerate((previous, setup)):
+        run([str(program), *silent, "/SP-", f"/DIR={folder}"], cwd=work_dir, environment=dict(os.environ), timeout=600)
+        require((folder / "sceneapp.exe").is_file(), f"Nothing was installed: {program}")
+        if not number:
+            own = folder / "Downloads" / "bgm1_내 음원.mp3"
+            own.parent.mkdir(exist_ok=True)
+            own.write_bytes(b"mine")
+    for name, expected in manifest["files"].items():
+        require(digest(folder / name) == expected["sha256"], f"The installed file differs: {name}")
+    left = [name for path in folder.rglob("*") if path.is_file()
+            and (name := path.relative_to(folder).as_posix()) not in manifest["files"]
+            and not name.startswith(("Downloads/", "unins", "manifest"))]
+    tested = check_app(folder, manifest, ["--self-test-language", "ko", "--self-test"], work_dir / "installed.json", environment)
+    run([str(folder / "unins000.exe"), *silent], cwd=work_dir, environment=dict(os.environ), timeout=300)
+    deadline = time.monotonic() + 60  # The uninstaller hands over to a copy of itself.
+    while (folder / "sceneapp.exe").exists() and time.monotonic() < deadline:
+        time.sleep(.5)
+    require(not (folder / "sceneapp.exe").exists() and own.read_bytes() == b"mine", "Uninstalling kept the program or removed the user's files")
+    return {"previous": previous.name, "installer": setup.name, "sha256": digest(setup), "left_from_previous": left, "self_test": tested}
+
+
 def verify_source_archive() -> dict | None:
     path = DIST / f"SCENE-App-v{VERSION}-source.zip"
     if not path.is_file():
@@ -205,7 +232,9 @@ def verify_source_archive() -> dict | None:
 
 
 def main() -> None:
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--upgrade-from", type=Path, metavar="SETUP", help="on GitHub Actions: install this version, then the new one over it")
+    args = parser.parse_args()
     work_dir = BUILD / ("release-check-" + uuid.uuid4().hex[:12])
     work_dir.mkdir(parents=True)
     environment = portable_environment()
@@ -221,6 +250,9 @@ def main() -> None:
         print("Verified: archive, interface in both languages, web view, Deno, yt-dlp, FFmpeg and FluidSynth", flush=True)
         report["workflows"] = verify_workflows(app_root, manifest, work_dir, environment)
         print("Verified: highest-bitrate download and local audio/MIDI conversion", flush=True)
+        if args.upgrade_from:
+            report["installer"] = verify_installer(args.upgrade_from.resolve(), manifest, work_dir, environment)
+            print("Verified: upgrade, installed program and removal. Left from the previous version:", report["installer"]["left_from_previous"], flush=True)
         report["source_archive"] = verify_source_archive()
         report["ok"] = True
         shutil.rmtree(work_dir, ignore_errors=True)

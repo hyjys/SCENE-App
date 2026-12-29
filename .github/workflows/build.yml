@@ -36,7 +36,15 @@ jobs:
         run: uv run --no-sync tools/build.py ${{ runner.os == 'Windows' && '--installer' || '' }}
       - name: Verify the built app
         shell: bash
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} uv run --no-sync tools/verify_releases.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            gh release download v1.2 --pattern '*-setup.exe' --dir build/previous
+            uv run --no-sync tools/verify_releases.py --upgrade-from build/previous/sceneapp-1.2-windows-x64-setup.exe
+          else
+            ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} uv run --no-sync tools/verify_releases.py
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
