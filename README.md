@@ -11,13 +11,14 @@
 | Windows 10(1809)·11, x64 | `sceneapp-{version}-windows-x64-setup.exe` | 설치 후 시작 메뉴에서 실행 |
 | 〃 설치 없이 | `scene-app.zip` | 쓰기 가능한 폴더에 전체를 풀고 `sceneapp.exe` 실행 |
 | macOS 14 이상, Apple Silicon | `sceneapp-{version}-macos-arm64.dmg` | SCENE App을 응용 프로그램 폴더로 옮겨 실행 |
-| Linux x86_64, glibc 2.34 이상 | `sceneapp-{version}-linux-x86_64.tar.xz` | 압축을 풀고 `SCENE-App/sceneapp` 실행 |
+| Linux x86_64, glibc 2.34 이상 | `sceneapp-{version}-linux-x86_64.AppImage` | 실행 권한을 주고(`chmod +x`) 바로 실행 |
+| 〃 폴더로 사용 | `sceneapp-{version}-linux-x86_64.tar.xz` | 압축을 풀고 `SCENE-App/sceneapp` 실행 |
 
 FFmpeg, Deno, FluidSynth와 FluidR3 음색, 나눔고딕이 모두 들어 있습니다. 배포본의 폴더 구성은 그대로 두세요.
 
 - **macOS**: Apple의 공증을 받지 않은 앱이라 처음 열 때 차단됩니다. 한 번 실행을 시도한 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 누르세요.
-- **Linux**: Ubuntu 22.04, Fedora 35, RHEL 9 이후 배포판에 해당합니다. 소리는 PulseAudio 또는 PipeWire로 출력합니다.
-- **웹 화면**: 시스템에 있는 엔진을 사용하며 브라우저 엔진을 따로 넣지 않습니다. Windows에는 **Microsoft Edge WebView2 Runtime**이 필요합니다. 없으면 앱의 안내에 따라 [공식 페이지](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)에서 설치하세요. Linux에서는 앱 안에 웹 화면을 표시하지 않고 **브라우저에서 열기**를 제공합니다.
+- **Linux**: Ubuntu 22.04, Fedora 35, RHEL 9 이후 배포판에 해당합니다. 소리는 PulseAudio 또는 PipeWire로 출력합니다. FUSE가 없는 곳에서는 AppImage에 `--appimage-extract-and-run`을 붙여 실행하세요.
+- **웹 화면**: Windows와 macOS는 시스템에 있는 엔진을 사용합니다. Linux 배포본에만 Qt WebEngine(Chromium)이 들어 있습니다. Windows에는 **Microsoft Edge WebView2 Runtime**이 필요합니다. 없으면 앱의 안내에 따라 [공식 페이지](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)에서 설치하세요. Ubuntu 23.10 이후 등에서는 아래 [Linux 웹 화면](#linux-웹-화면) 설정이 한 번 필요합니다.
 
 상단에서 **준비 모드 / 편집 모드 / 무대 모드**를 선택합니다. 무대 모드는 최대화 창으로 열립니다. 무대 모드를 벗어나면 음원과 프로젝터 영상이 정지합니다. 진행 중인 준비 작업이나 업데이트 다운로드는 먼저 완료하거나 취소하세요.
 
@@ -30,7 +31,15 @@ FFmpeg, Deno, FluidSynth와 FluidR3 음색, 나눔고딕이 모두 들어 있습
 
 번호 `7.5`, 제목 `전환`은 `bgm7.5_전환.mp3` 또는 `bgm7.5_전환.mp4`로 저장합니다. 번호는 소수점 제외 최대 12자리이며 `007.50`처럼 입력한 표기를 유지합니다. 같은 이름이 있으면 `(2)` 등을 붙입니다. 외부 파일 변환도 원본을 보존합니다. **SFX**를 고르면 `sfx7.5_전환.mp3`처럼 저장합니다.
 
-MP3는 오디오 전용 형식 중 최고 비트레이트를 선택해 **libmp3lame VBR 2**로 변환합니다. 영상 기본은 **H.264 libx264 / veryslow / CRF 20 + MP3 VBR 2**의 MP4입니다. 앱 설정에서 인코더·속도 프리셋을 바꿀 수 있으며 Windows와 Linux에서는 **AMD AMF(h264_amf) / NVIDIA NVENC(h264_nvenc) / Intel Quick Sync(h264_qsv)**, macOS에서는 **VideoToolbox(h264_videotoolbox)**도 제공합니다. GPU 인코딩은 빠르지만 같은 화질에서 파일이 커질 수 있으며 지원 장치와 드라이버가 필요합니다.
+MP3는 오디오 전용 형식 중 최고 비트레이트를 선택해 **libmp3lame VBR 2**로 변환합니다. 영상은 **H.264 + MP3 VBR 2**의 MP4이며, 기본값 `auto`는 GPU로 빠르게 인코딩합니다.
+
+| 시스템 | `auto`가 확인하는 순서 |
+| --- | --- |
+| Windows | NVIDIA NVENC → AMD AMF → Intel Quick Sync |
+| Linux | NVIDIA NVENC → AMD VAAPI·AMF → Intel Quick Sync·VAAPI |
+| macOS | Apple VideoToolbox |
+
+장치를 찾은 뒤 몇 프레임을 실제로 인코딩해 보고 되는 것을 씁니다. 쓸 수 있는 GPU가 없거나 변환에 실패하면 `libx264`로 자동 변환합니다. 이 컴퓨터에서 쓰는 인코더는 **앱 설정** 아래쪽에 표시됩니다. GPU 인코딩은 빠르지만 같은 화질에서 파일이 커질 수 있습니다. 화질과 용량이 중요하면 앱 설정에서 `libx264`(veryslow / CRF 20)를 고르세요. 이전 버전의 기본값이던 libx264 / veryslow는 업데이트하면 `auto`로 바뀝니다.
 
 ### MIDI 미리듣기와 변환
 
@@ -173,9 +182,21 @@ SCENE BlackScreen 1.0의 화면 덮기 동작을 통합했으며 Epson PJ·DDC/C
 
 **앱 설정**에서 음향과 대본 소스를 각각 `local` 또는 `web`으로 지정하고 주소를 저장합니다. 각 패널에서도 로컬/웹 화면을 전환할 수 있어 한쪽만 웹으로 사용할 수 있습니다. 웹 주소를 입력하고 **열기**를 누르면 패널 안에 표시합니다.
 
-웹 패널은 **Qt WebView**로 시스템의 엔진(Windows는 Edge WebView2, macOS는 WebKit)을 사용합니다. Linux에서는 주소를 기본 브라우저로 엽니다. Google에서 내장 브라우저 로그인을 제한하면 **브라우저에서 열기**를 사용하세요. WebView2 Runtime이 없으면 설치 안내를 표시하며 로컬 기능은 계속 사용할 수 있습니다.
+웹 패널은 Windows에서 Edge WebView2, macOS에서 WebKit, Linux에서 함께 들어 있는 Qt WebEngine(Chromium)을 사용합니다. 로그인 상태는 다음 실행에도 유지됩니다. Google에서 내장 브라우저 로그인을 제한하면 **브라우저에서 열기**를 사용하세요. WebView2 Runtime이 없으면 설치 안내를 표시하며 로컬 기능은 계속 사용할 수 있습니다.
 
 로그인 없이 읽을 수 있는 Google Docs 공유 링크는 **Google 대본 가져오기**로 텍스트를 내려받아 로컬 뷰어에서 표시·큐를 설정할 수 있습니다. Docs 서식을 가져오거나 Google 원본에 표시를 쓰지는 않습니다. 로그인 전용 문서는 브라우저에서 내려받아 여세요. Drive 음원을 로컬 제어반·대본 큐로 운영하려면 내려받아 음원 폴더에서 선택하세요. 웹 패널의 재생 버튼은 로컬 큐와 자동 연동하지 않습니다.
+
+### Linux 웹 화면
+
+Ubuntu 23.10 이후처럼 사용자 네임스페이스를 제한하는 배포판에서는 Chromium이 웹 페이지를 격리하지 못합니다. SCENE은 격리를 끄지 않고 안내를 표시합니다. 다음을 한 번 실행하면 앱 안에서 열 수 있습니다. 설정하지 않아도 **브라우저에서 열기**와 나머지 기능은 그대로 쓸 수 있습니다.
+
+```bash
+curl -fLO https://raw.githubusercontent.com/hyjys/SCENE-App/v2.0/installer/scene-app.apparmor
+sudo install -m 644 scene-app.apparmor /etc/apparmor.d/scene-app
+sudo apparmor_parser -r /etc/apparmor.d/scene-app
+```
+
+이 프로필은 `sceneapp`이라는 실행 파일에 사용자 네임스페이스를 허용합니다. 되돌리려면 `/etc/apparmor.d/scene-app`을 지우고 다시 시작하세요.
 
 전역 설정 `settings.json`과 가져온 대본 폴더 `Google 대본`은 다음 위치에 저장합니다.
 
@@ -192,7 +213,7 @@ SCENE BlackScreen 1.0의 화면 덮기 동작을 통합했으며 Epson PJ·DDC/C
 - `sceneapp-{version}-windows-x64.exe`
 - `sceneapp-{version}-windows-x64-setup.exe` — 이 저장소의 Inno 출력
 - `sceneapp-{version}-macos-arm64.dmg`
-- `sceneapp-{version}-linux-x86_64.tar.xz`
+- `sceneapp-{version}-linux-x86_64.tar.xz`, `sceneapp-{version}-linux-x86_64.AppImage`
 
 Inno 설치 파일을 직접 빌드하고 Releases에 올리는 방식을 유지할 수 있습니다. 새 버전의 설치 파일이 없으면 안내 후 나중에 다시 확인합니다. 공식 자산 주소·크기와 제공된 SHA-256을 검사합니다.
 
@@ -228,8 +249,8 @@ GitHub Actions의 **Build SCENE App**을 실행하면 세 시스템의 배포본
 결과는 `dist/`에 SHA-256 파일과 함께 저장합니다. 릴리스에는 배포본과 다음 대응 소스를 함께 제공하세요.
 
 - `SCENE-App-v2.0-source.zip`
-- `third-party-python-sources-v2.0.zip`, `third-party-qt-sources-v2.0.zip`, `third-party-midi-sources-v2.0.zip`
-- `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`(약 377MB)
+- `third-party-python-sources-v2.0.zip`, `third-party-qt-sources-v2.0.zip`, `third-party-midi-sources-v2.0.zip`, `third-party-appimage-sources-v2.0.zip`
+- `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`(약 377MB), `qtwebengine-everywhere-src-6.140.0.tar.xz`(약 582MB)
 
 ## 라이선스와 소스
 

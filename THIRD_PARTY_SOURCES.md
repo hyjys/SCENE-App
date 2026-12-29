@@ -56,12 +56,11 @@ yt-dlp and PyMuPDF are distributed as unmodified CPython bytecode and libraries 
 The interface uses PySide6 6.12.1 and the Qt 6.12.1 libraries of the
 `pyside6-essentials`, `pyside6-addons` and `shiboken6` wheels, unmodified, under
 LGPL-3.0-only. They are separate library files in the application folder, which may
-be replaced with compatible builds of your own. Qt WebEngine (Chromium) is neither a
-dependency nor part of any release.
+be replaced with compatible builds of your own.
 
 `third-party-qt-sources-v2.0.zip` on the same release holds the upstream source
 archives of Qt Base, Qt Declarative, Qt Multimedia, Qt SVG, Qt WebView, Qt Shader
-Tools and Qt for Python. `vendor/qt-sources.json` records their URLs, sizes and
+Tools, Qt WebChannel, Qt Positioning and Qt for Python. `vendor/qt-sources.json` records their URLs, sizes and
 SHA-256 values. The Qt archives contain the notices of the third-party code in Qt.
 
 - [Qt 6.12.1 source archives](https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/)
@@ -73,7 +72,33 @@ SHA-256 values. The Qt archives contain the notices of the third-party code in Q
 Qt WebView shows pages with the engine that belongs to the system: Microsoft Edge
 WebView2 on Windows, whose Evergreen Runtime is installed separately under
 [Microsoft's terms](https://developer.microsoft.com/microsoft-edge/webview2/#download-section),
-and WebKit on macOS. No browser engine is distributed.
+and WebKit on macOS. The Windows and macOS releases contain no browser engine.
+
+## Qt WebEngine and Chromium (Linux only)
+
+Linux has no engine that Qt WebView could use. The Linux releases therefore contain the
+unmodified Qt WebEngine 6.140.0 of the `pyside6-webengine` 6.12.1.140 wheel, with Chromium
+140.0.7339.264, as separate library files. Qt WebEngine is used under LGPL-3.0-only.
+Chromium is under the BSD license in `licenses/Qt/CHROMIUM-LICENSE.txt` and contains
+components under other licenses, including LGPL-2.1; `licenses/Qt/sboms/` lists the packages
+of the wheel, and the source archive holds every notice.
+
+`qtwebengine-everywhere-src-6.140.0.tar.xz` on the same release is the complete upstream
+source, including Chromium. `vendor/webengine.json` records its URL, size and SHA-256.
+
+- [Qt WebEngine 6.140.0 source](https://download.qt.io/official_releases/qtwebengine/6.140/6.140.0/src/)
+- [Qt WebEngine licensing](https://doc.qt.io/qt-6/qtwebengine-licensing.html)
+- [Building Qt WebEngine](https://doc.qt.io/qt-6/qtwebengine-platform-notes.html)
+
+## AppImage runtime (Linux AppImage only)
+
+The AppImage begins with the unmodified [type2-runtime](https://github.com/AppImage/type2-runtime)
+20251108, MIT. It links libfuse 3.15.0 (LGPL-2.1), squashfuse, Zstandard, zlib, mimalloc and
+musl statically. Notices are in `licenses/APPIMAGE-RUNTIME-LICENSES.txt`.
+`third-party-appimage-sources-v2.0.zip` holds the sources of the runtime with its build
+scripts and patches, of libfuse and of squashfuse; the runtime can be rebuilt with a
+changed libfuse and put in place of the first 944,632 bytes of the AppImage.
+`vendor/appimage.json` and `vendor/appimage-sources.json` pin the files.
 
 ## PDF viewer and MuPDF
 

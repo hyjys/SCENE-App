@@ -23,7 +23,8 @@ SCENE 공연의 음원 준비·편집과 무대 진행을 위한 PySide6 앱이�
 | `scene_mix.py`, `scene_mixer.py` | 멀티트랙 모델과 합성, 트랙 합치기 화면 |
 | `scene_leveler.py`, `scene_loudness.py` | 음파 크기 맞추기 화면, EBU R128 분석과 일괄 변환·되돌리기 |
 | `scene_script.py` | TXT/DOCX/PDF 대본 뷰어, 표시 저장과 GO 큐 |
-| `scene_web.py` | Qt WebView(Windows WebView2, macOS WebKit), Runtime 검사와 프로필 |
+| `scene_web.py` | Qt WebView(Windows WebView2, macOS WebKit)와 Linux의 Qt WebEngine, Runtime·샌드박스 검사와 프로필 |
+| `scene_gpu.py` | GPU 감지와 실제로 되는 H.264 인코더 선택, 인코더별 FFmpeg 옵션 |
 | `scene_blackscreen.py`, `scene_cover.py` | Windows의 Win32 암전, macOS·Linux의 Qt 암전. 상태 이름과 메서드가 같다 |
 | `scene_projector.py` | FFmpeg 영상 출력과 출력 세션 정리 |
 | `scene_settings.py`, `scene_updates.py` | 전역 설정과 GitHub 릴리스 확인, Windows 설치 업데이트 |
@@ -33,7 +34,7 @@ SCENE 공연의 음원 준비·편집과 무대 진행을 위한 PySide6 앱이�
 
 ## 기능을 수정할 때 지킬 동작
 
-- 준비 모드는 BGM 번호와 제목을 받아 링크를 다운로드하거나 로컬 파일을 변환한다. 기본은 최고 비트레이트 오디오 전용 형식을 사용한 MP3 `libmp3lame` VBR 2다. MP4 기본은 `libx264` / `veryslow` / CRF 20과 MP3 VBR 2이며 AMF·NVENC·QSV(Windows·Linux)와 VideoToolbox(macOS)는 선택 사항이다. 번호의 입력 표기(`007.50` → `bgm007.50_제목.mp3`), 원본 보존, 이름 충돌 처리와 취소 동작을 유지한다.
+- 준비 모드는 BGM 번호와 제목을 받아 링크를 다운로드하거나 로컬 파일을 변환한다. 기본은 최고 비트레이트 오디오 전용 형식을 사용한 MP3 `libmp3lame` VBR 2다. MP4의 인코더 기본값 `auto`는 `scene_gpu.best_encoder()`가 NVIDIA·AMD·Intel GPU(macOS는 VideoToolbox)를 찾아 몇 프레임을 실제로 인코딩해 보고 고른다. 되는 것이 없거나 변환에 실패하면 `libx264`를 쓰고, 사용자가 직접 고른 인코더는 바꾸지 않는다. 감지는 시간이 걸리므로 화면 스레드에서 부르지 않는다. 소리는 MP3 VBR 2다. 번호의 입력 표기(`007.50` → `bgm007.50_제목.mp3`), 원본 보존, 이름 충돌 처리와 취소 동작을 유지한다.
 - `.mid`·`.midi`는 FluidSynth와 동봉된 `FluidR3_GM.sf3`로 합성한다. 미리듣기와 MP3 변환은 같은 음색을 사용하고, MIDI 선택 시 영상 저장을 비활성화한다. 지원 범위는 박자 기반(PPQN) MIDI 형식 0·1이다. 파일·모드 변경, 변환 시작, 취소·종료 시 미리듣기와 임시 파일을 정리한다.
 - 무대 모드는 최대화 창이다. 암전과 프로젝터 제어는 무대 우하단에 둔다. Windows 암전은 SCENE BlackScreen 1.0의 Win32 검정 오버레이 방식이다. 주 화면을 제외하고 `DISPLAY2`를 우선하며, 보조 화면 분리·재연결과 Alt+F4 해제 동작을 보존한다. 암전을 켜면 영상을 정지한다. 준비 모드 복귀 시 음원과 프로젝터 영상을 정리한다.
 - 음원·영상은 선택 폴더의 파일을 먼저 표시하고 하위 폴더를 이름순으로 접을 수 있게 묶는다. 각 폴더 안에서는 `Decimal` BGM 번호순(`1`, `2`, `2.5`, `10`)을 유지한다. 중첩 폴더를 탐색할 때 symlink·junction을 건너뛴다. 개별 설정은 각 파일이 실제로 속한 디렉터리의 `.scene-audio.json`에 파일명으로 저장한다. 폴더 전환 뒤 이전 폴더의 재생 중 음원을 편집하는 경우와 다른 폴더의 동명 파일을 구분한다.
@@ -52,7 +53,7 @@ SCENE 공연의 음원 준비·편집과 무대 진행을 위한 PySide6 앱이�
 - 딱지는 `sfx`·`se` 파일명, 효과음 폴더, `bgm` 파일명 순으로 자동 구분하고, 직접 지정한 값은 `.scene-audio.json`의 `category`에 둔다. BGM은 파랑, SFX는 주황을 모든 화면에서 같게 쓴다.
 - 화면·오류 문구는 `i18n.tr()`에 한국어로 쓰고 `ui_translations.py`에 영어를 함께 추가한다. 빠진 번역은 `tests/test_i18n.py`가 찾는다. CI는 영어 환경이므로 한국어 문구를 확인하는 테스트는 `set_language("ko")`를 먼저 호출한다.
 - 대본의 TXT/DOCX/PDF 원본을 보존하고 표시와 큐를 `<원본 파일명>.scene.json`에 저장한다. 원본 변경 시 이전 좌표·범위를 적용하지 않는 검사와 재저장 전 백업을 유지한다. 큐는 사용자가 **GO**를 누를 때 실행하며 문서 열기·스크롤·큐 선택은 탐색으로 남긴다. 같은 번호나 이름이 여럿이면 파일명 또는 상대 경로로 대상을 특정할 수 있게 한다.
-- 음향과 대본의 로컬·웹 선택 및 URL은 독립적이다. 웹 엔진은 Qt WebView로 부르는 시스템 엔진이다. **Chromium(Qt WebEngine)은 의존성에도 배포본에도 넣지 않는다.** 그래서 `pyside6` 대신 `pyside6-essentials`와 `pyside6-addons`를 쓴다. Linux에는 시스템 엔진용 백엔드가 없어 외부 브라우저로 연다. Runtime이 없을 때의 안내와 외부 브라우저, 공개 Docs 텍스트 가져오기를 유지한다. `QtWebView.initialize()`는 `QApplication`보다 먼저 부르고, 숨긴 패널은 URL을 보존한 채 웹 세션을 정리한다.
+- 음향과 대본의 로컬·웹 선택 및 URL은 독립적이다. Windows와 macOS의 웹 엔진은 Qt WebView로 부르는 시스템 엔진이다. **Chromium(Qt WebEngine)은 Linux에만 넣는다.** 그래서 `pyside6` 대신 `pyside6-essentials`와 `pyside6-addons`를 쓰고 `pyside6-webengine`에는 Linux 조건을 붙인다. Linux가 Chromium의 샌드박스를 막으면 앱 전체가 종료되므로 `sandbox_problem()`으로 먼저 확인하고, 샌드박스를 끄는 대신 `installer/scene-app.apparmor` 안내를 보여 준다. Runtime이 없을 때의 안내와 외부 브라우저, 공개 Docs 텍스트 가져오기를 유지한다. `QtWebView.initialize()`는 `QApplication`보다 먼저 부르고, 숨긴 패널은 URL을 보존한 채 웹 세션을 정리한다.
 - 위젯은 메인 스레드에서만 만진다. 작업 스레드는 `Mailbox.post`로 알리고, 주기적으로 묻는 타이머는 소리나 시간이 흐르는 동안에만 돌린다. 작은 화면에서도 대본 본문과 오디오 큐 목록을 사용할 수 있도록 높이 배분을 검증한다. 작업 종료·취소 시 작업 스레드, 프로세스, 임시 재생 파일의 수명도 확인한다.
 - 전역 설정은 `scene_platform.user_folder("config")/SCENE App/settings.json`(Windows는 `%APPDATA%`), WebView2 프로필은 `%LOCALAPPDATA%\SCENE-App\WebView2`를 사용한다. 저장 폴더는 Windows에서 실행 파일 옆 `Downloads`, 그 밖에서는 `~/Downloads/SCENE App`이다. 설정 경로나 사이드카 형식을 바꿀 때 기존 공연 자료와 설치본에서 이어지는 동작을 검증한다.
 
@@ -85,7 +86,9 @@ uv run --group build tools/package_sources.py
 - `yt_dlp`와 `pymupdf`는 자동 생성 코드가 많아 Nuitka가 분석하는 데 몇 시간이 걸린다. 그래서 컴파일하지 않고 `packages/`에 `.pyc`로 넣으며 `backend.py`가 import 경로에 더한다. 두 패키지가 쓰는 표준 라이브러리는 `build.bytecode_needs()`가 찾아 포함하고, yt-dlp가 선택적으로 쓰는 외부 패키지는 `YT_DLP_USES`에 적는다.
 - `--installer`에는 Inno Setup 7 이상이 필요하며 `--inno`로 `ISCC.exe`를 지정할 수 있다. `installer/sceneapp.iss`의 기존 AppId `{09594B09-BD34-4B71-90C2-2E8A1349D7B2}`, 사용자별 기본 설치, `lzma2/ultra64`, solid 압축, 별도 LZMA 프로세스와 블록 스레드 4개를 유지한다. 설치 폴더의 `Downloads`는 사용자 파일이므로 지우지 않는다.
 - macOS 앱은 임시(ad-hoc) 서명만 하고 공증하지 않는다.
-- 업데이터는 `hyjys/SCENE-App`의 숫자 버전 정식 릴리스를 확인한다. Windows는 `sceneapp-{version}-windows-x64.exe`와 `…-windows-x64-setup.exe`를 받아 설치하고, macOS와 Linux는 `sceneapp-{version}-macos-arm64.dmg`, `sceneapp-{version}-linux-x86_64.tar.xz`가 있으면 릴리스 페이지를 연다. 공식 자산 URL, 크기, 제공된 SHA-256 검사를 유지한다. 설치는 준비 모드에서 사용자가 명시적으로 시작한다.
+- AppImage는 고정한 type2-runtime(`vendor/appimage.json`) 뒤에 `mksquashfs` 결과를 이어 붙여 만든다. `build.yml`의 `appimage` 작업이 빌드 컨테이너가 아닌 Ubuntu에서 일반 계정과 샌드박스로 실행해 본다.
+- 아이콘은 `ui_theme.draw_icon`이 그린다. 바꾸면 `uv run --with pillow tools/make_icons.py`로 `installer/`의 파일을 다시 만든다.
+- 업데이터는 `hyjys/SCENE-App`의 숫자 버전 정식 릴리스를 확인한다. Windows는 `sceneapp-{version}-windows-x64.exe`와 `…-windows-x64-setup.exe`를 받아 설치하고, macOS와 Linux는 `sceneapp-{version}-macos-arm64.dmg`, `sceneapp-{version}-linux-x86_64.tar.xz`·`.AppImage`가 있으면 릴리스 페이지를 연다. 공식 자산 URL, 크기, 제공된 SHA-256 검사를 유지한다. 설치는 준비 모드에서 사용자가 명시적으로 시작한다.
 - 버전은 `ui_theme.py`의 `VERSION`이 기준이고 `pyproject.toml`과 같아야 한다(`tests/test_release.py`). 배포 문서의 파일명과 링크는 이전 버전 번호를 검색해 함께 고친다.
-- 릴리스에는 세 시스템의 배포본, `SCENE-App-v<버전>-source.zip`, `third-party-python-sources`, `third-party-qt-sources`, `third-party-midi-sources`의 `-v<버전>.zip`과 FFmpeg 대응 소스 `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`를 함께 제공한다. 개별 `.sha256`과 `release-verification.json`을 확인한다.
+- 릴리스에는 세 시스템의 배포본, `SCENE-App-v<버전>-source.zip`, `third-party-python-sources`, `third-party-qt-sources`, `third-party-midi-sources`, `third-party-appimage-sources`의 `-v<버전>.zip`과 FFmpeg 대응 소스 `tas-ffmpeg-9.0.2-corresponding-source.tar.xz`, Qt WebEngine 소스 `qtwebengine-everywhere-src-6.140.0.tar.xz`를 함께 제공한다. 개별 `.sha256`과 `release-verification.json`을 확인한다.
 - 프로젝트 코드는 v1.1부터 PyMuPDF/MuPDF에 맞춘 AGPL-3.0-or-later다. PyMuPDF/MuPDF의 AGPLv3, Qt·PySide6의 LGPLv3, FFmpeg의 GPL-2.0-or-later, FluidSynth의 LGPL-2.1-or-later, FluidR3 사운드폰트 및 각 구성요소의 라이선스·대응 소스 안내를 유지한다.

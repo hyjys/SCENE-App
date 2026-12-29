@@ -6,15 +6,16 @@ An application for preparing show audio and video and running it on stage, on **
 | --- | --- | --- |
 | Windows 10 (1809) or 11, x64 | `sceneapp-{version}-windows-x64-setup.exe`, or `scene-app.zip` without installing | Start menu, or `sceneapp.exe` in a writable folder |
 | macOS 14 or later, Apple silicon | `sceneapp-{version}-macos-arm64.dmg` | Move SCENE App to Applications |
-| Linux x86_64 with glibc 2.34 or later | `sceneapp-{version}-linux-x86_64.tar.xz` | `SCENE-App/sceneapp` |
+| Linux x86_64 with glibc 2.34 or later | `sceneapp-{version}-linux-x86_64.AppImage` | Make it executable (`chmod +x`) and run it |
+| The same as a folder | `sceneapp-{version}-linux-x86_64.tar.xz` | `SCENE-App/sceneapp` |
 
 FFmpeg, Deno, FluidSynth with the FluidR3 GM SoundFont and the fonts are included; keep the folders as they are distributed. The macOS app is not notarized: after the first attempt to open it, choose **System Settings → Privacy & Security → Open Anyway**.
 
-Web pages are drawn by the system's own engine, and none is included. Windows needs the **Microsoft Edge WebView2 Runtime**; if it is missing, follow the application's guidance to the [official download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section). On Linux, pages open in your browser instead.
+Windows and macOS draw web pages with the system's own engine; only the Linux releases include Qt WebEngine (Chromium). Windows needs the **Microsoft Edge WebView2 Runtime**; if it is missing, follow the application's guidance to the [official download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section). Without FUSE, start the AppImage with `--appimage-extract-and-run`.
 
 ## Preparation mode
 
-Enter a cue number and title, then download a URL or convert a local file. MP3 is the default; enable the video toggle for MP4. Audio selects the highest-bitrate audio-only format and uses libmp3lame VBR 2. Video defaults to H.264 libx264, veryslow, CRF 20, with MP3 VBR 2. Global settings offer AMD AMF, NVIDIA NVENC and Intel Quick Sync on Windows and Linux, and VideoToolbox on macOS; they are fast but can produce larger files, and need compatible hardware and drivers.
+Enter a cue number and title, then download a URL or convert a local file. MP3 is the default; enable the video toggle for MP4. Audio selects the highest-bitrate audio-only format and uses libmp3lame VBR 2. Video is H.264 with MP3 VBR 2, and the default encoder `auto` uses the GPU: NVIDIA NVENC, AMD AMF or Intel Quick Sync on Windows, NVENC, VAAPI, AMF or Quick Sync on Linux, and VideoToolbox on macOS. SCENE first encodes a few frames to see what works, and uses libx264 when no GPU does or when a conversion fails. App settings show the encoder in use. GPU encoding is fast but can produce larger files; choose `libx264` (veryslow, CRF 20) when quality and size matter most. The former default, libx264 with veryslow, becomes `auto` when you update.
 
 To audition a `.mid` or `.midi` file, choose it in **Convert a file to MP3** and click **Preview with FluidR3**. You can preview before entering a cue number or title. Click **Cancel preview** while it is preparing or **Stop preview** during playback. Changing the file, switching modes or starting conversion stops playback.
 
@@ -74,11 +75,23 @@ Blackout integrates SCENE BlackScreen 1.0 behavior. Epson PJ and DDC/CI are excl
 
 ## Independent local/web sources
 
-Set audio and script sources independently in global settings or switch either panel locally. Web panels use **Qt WebView** with Edge WebView2 on Windows and WebKit on macOS to display Google Search, Docs, Drive and other websites. Linux opens the address in your browser. If Google restricts sign-in from embedded browsers, open the page in your own browser with the button in the panel. Missing WebView2 Runtime produces installation guidance; local features remain available.
+Set audio and script sources independently in global settings or switch either panel locally. Web panels use Edge WebView2 on Windows, WebKit on macOS and the included Qt WebEngine (Chromium) on Linux to display Google Search, Docs, Drive and other websites. If Google restricts sign-in from embedded browsers, open the page in your own browser with the button in the panel. Missing WebView2 Runtime produces installation guidance; local features remain available.
 
 For a Google Docs share link readable without login, the Google script import downloads plain text into the local viewer for annotations/cues. It does not synchronize notes or formatting back to Google. Download private documents through a browser, then open them locally. For local transport and script cues on Drive audio, download media into the selected folder. Web-page playback buttons do not automatically control the local cue engine.
 
 Global configuration is `settings.json` in `%APPDATA%\SCENE App` (Windows), `~/Library/Application Support/SCENE App` (macOS) or `~/.config/SCENE App` (Linux); imported Google scripts are in its `Google 대본` subfolder. The interface follows the system's display language: Korean, or English for every other language.
+
+### Web pages on Linux
+
+Distributions that restrict user namespaces, such as Ubuntu 23.10 and later, keep Chromium from isolating web pages. SCENE does not turn that isolation off; it shows a notice instead. Allow it once as follows. Without it, **Open in browser** and everything else still work.
+
+```bash
+curl -fLO https://raw.githubusercontent.com/hyjys/SCENE-App/v2.0/installer/scene-app.apparmor
+sudo install -m 644 scene-app.apparmor /etc/apparmor.d/scene-app
+sudo apparmor_parser -r /etc/apparmor.d/scene-app
+```
+
+The profile permits user namespaces for programs named `sceneapp`.
 
 ## Updates and manual releases
 
@@ -103,7 +116,7 @@ uv run --group build tools/verify_releases.py
 uv run --group build tools/package_sources.py
 ```
 
-Releases are compiled with Nuitka. The **Build SCENE App** workflow does this for all three systems on `windows-latest`, `macos-latest` and a `manylinux_2_34` container on `ubuntu-latest`. Results are in `dist/` with SHA-256 files. Publish the project, Python, Qt, MIDI and FFmpeg sources beside the release.
+Releases are compiled with Nuitka. The **Build SCENE App** workflow does this for all three systems on `windows-latest`, `macos-latest` and a `manylinux_2_34` container on `ubuntu-latest`. Results are in `dist/` with SHA-256 files. Publish the project, Python, Qt, Qt WebEngine, MIDI, AppImage and FFmpeg sources beside the release.
 
 From v1.1, project code is AGPL-3.0-or-later, matching the bundled PyMuPDF/MuPDF (AGPL-3.0). Releases up to v1.0 remain GPL-3.0-or-later. Fonts and dependencies retain their licenses. See LICENSE, licenses/, assets/fonts/OFL.txt and THIRD_PARTY_SOURCES.md.
 
