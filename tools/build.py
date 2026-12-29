@@ -94,7 +94,7 @@ def compile_app() -> None:
         "--mode=app" if MACOS else "--mode=standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
         *(f"--nofollow-import-to={name}" for name in (*BYTECODE_PACKAGES, "tkinter", "PySide6.QtWebEngineCore")),
         *(f"--include-module={name}" for name in bytecode_needs()), *(f"--include-package={name}" for name in YT_DLP_USES),
-        "--include-package-data=yt_dlp_ejs", "--include-package-data=docx",
+        "--include-package-data=yt_dlp_ejs",
         # Qt Multimedia only opens sound devices here; FFmpeg is SCENE's own program.
         "--noinclude-dlls=*webengine*", "--noinclude-dlls=*ffmpegmediaplugin*", "--noinclude-dlls=*windowsmediaplugin*",
         f"--output-dir={output}", "--output-filename=sceneapp" + EXE, f"--report={BUILD / 'nuitka-report.xml'}",

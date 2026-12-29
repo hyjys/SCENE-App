@@ -1,9 +1,12 @@
 """The Qt cover of macOS and Linux, on Qt's invisible platform."""
 
+import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from support import QtCase
+from support import ROOT, QtCase
 from PySide6.QtWidgets import QApplication
 
 import scene_cover
@@ -77,6 +80,33 @@ class DisplayTests(QtCase):
         self.assertTrue(monitors[0].primary)
         self.assertGreater(monitors[0].right, monitors[0].left)
         self.assertIsNone(choose_secondary(monitors[:1]))
+
+
+@unittest.skipUnless(sys.platform == "win32", "Native window placement")
+class NativePlacementTests(unittest.TestCase):
+    def test_a_new_window_covers_exactly_the_chosen_area(self):
+        """Qt once restored its default size, which offscreen tests cannot notice."""
+        script = """
+import ctypes, sys
+from ctypes import wintypes
+sys.path.insert(0, sys.argv[1])
+from ui_theme import prepare_ui
+app = prepare_ui()
+from scene_cover import _Black
+from scene_displays import Monitor, show_on
+from scene_projector import ProjectorWindow
+for window in (ProjectorWindow(lambda: None), _Black(lambda: None)):
+    for area in ((0, 0, 61, 31), (10, 5, 50, 37)):
+        show_on(window, Monitor("test", *area, False))
+        app.processEvents()
+        found = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(wintypes.HWND(int(window.winId())), ctypes.byref(found))
+        assert (found.left, found.top, found.right, found.bottom) == area, (type(window), area, (found.left, found.top, found.right, found.bottom))
+    window.hide()
+"""
+        environment = {**os.environ, "QT_QPA_PLATFORM": "windows"}
+        result = subprocess.run([sys.executable, "-c", script, str(ROOT)], env=environment, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

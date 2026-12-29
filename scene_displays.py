@@ -90,13 +90,20 @@ def _place_windows(widget: QWidget, monitor: Monitor) -> None:
                                     ctypes.c_int, ctypes.c_int, wintypes.UINT]
     user32.SetWindowPos.restype = wintypes.BOOL
     hwnd = int(widget.winId())
-    # Physical monitor coordinates, including negative origins and mixed DPI. The first
-    # move can change the window's DPI, which resizes it, so the size is set once more.
-    for flags in (0x0010, 0x0010 | 0x0040):  # SWP_NOACTIVATE, then SWP_SHOWWINDOW too.
+
+    def place() -> None:
+        # Physical monitor coordinates, including negative origins and mixed DPI.
+        # SWP_NOACTIVATE: the operator's window keeps the keyboard.
         if not user32.SetWindowPos(hwnd, wintypes.HWND(-1), monitor.left, monitor.top,
-                                   monitor.right - monitor.left, monitor.bottom - monitor.top, flags):
+                                   monitor.right - monitor.left, monitor.bottom - monitor.top, 0x0010):
             raise ctypes.WinError(ctypes.get_last_error())
+
+    place()  # Appear on the right display at once.
     widget.show()
+    # Showing gives the window Qt's default size, and reaching a display with
+    # another scale resizes it as well, so the size has to be set again.
+    place()
+    place()
 
 
 def _raise_above_menu_bar(widget: QWidget) -> None:
