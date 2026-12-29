@@ -142,7 +142,7 @@ class TranslationTests(unittest.TestCase):
         for path in ROOT.glob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    missing = {char for char in node.value if ord(char) > 126 and char != "\u200b" and not metrics.inFontUcs4(ord(char))}
+                    missing = {char for char in node.value if ord(char) > 126 and not metrics.inFontUcs4(ord(char))}
                     self.assertEqual(missing, set(), (path.name, node.lineno))
 
     def test_registered_translations_preserve_placeholder_names(self):

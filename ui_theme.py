@@ -294,9 +294,45 @@ class LineLabel(QLabel):
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, shown)
 
 
-def breakable(name: str) -> str:
-    """Let a file name wrap after its separators; Qt otherwise breaks only at spaces."""
-    return re.sub(r"([_\-./]+)", "\\1\u200b", name)
+class NameLabel(QLabel):
+    """A file name that wraps after its separators, where Qt only breaks at spaces.
+
+    A zero-width space would do, but the font has none and macOS then searches every other font.
+    """
+
+    def __init__(self, text: str = "", *, muted: bool = False, size: int = 13, bold: bool = False) -> None:
+        super().__init__(text)
+        _dress(self, muted, size, bold)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def lines(self, width: int) -> list[str]:
+        measure, lines, line = self.fontMetrics().horizontalAdvance, [], ""
+        for part in re.findall(r"[^\s_\-./]*[\s_\-./]+|[^\s_\-./]+", self.text()):
+            if line and measure((line + part).rstrip()) > width:
+                lines.append(line.rstrip())
+                line = ""
+            line += part
+            while len(line) > 1 and measure(line.rstrip()) > width:  # A single word longer than the label.
+                fits = next((end for end in range(len(line) - 1, 1, -1) if measure(line[:end]) <= width), 1)
+                lines.append(line[:fits])
+                line = line[fits:]
+        return [*lines, line.rstrip()]
+
+    def heightForWidth(self, width: int) -> int:
+        return len(self.lines(width)) * self.fontMetrics().lineSpacing()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()), self.fontMetrics().lineSpacing())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(40, self.fontMetrics().lineSpacing())
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "\n".join(self.lines(self.width())))
 
 
 def short_path(path: Path | str, limit: int = 46) -> str:

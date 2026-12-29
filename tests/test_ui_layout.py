@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QLabel, QPushButton
 from i18n import get_language, set_language
 import scene_app as scene
 import scene_editor
-from ui_theme import LineLabel
+from ui_theme import LineLabel, NameLabel
 
 
 class BilingualLayoutTests(QtCase):
@@ -101,6 +101,16 @@ class BilingualLayoutTests(QtCase):
                     self.assert_controls_fit(app, editor)
                     self.assertGreater(editor.cut.view.height(), 80)
             self.assertLessEqual(app.minimumSizeHint().width(), 1000)
+
+    def test_a_file_name_wraps_after_its_separators_and_loses_no_character(self):
+        for name in ("bgm007.50_아주 긴 제목의 음원_리믹스.mp3", "x" * 90, "폴더 / " + "긴이름" * 20, ""):
+            widget = NameLabel(name)
+            for width in (40, 90, 200, 2000):
+                lines = widget.lines(width)
+                self.assertEqual("".join(lines).replace(" ", ""), name.replace(" ", ""))
+                self.assertTrue(all(widget.fontMetrics().horizontalAdvance(line) <= width for line in lines), (name, width, lines))
+                self.assertEqual(widget.heightForWidth(width), len(lines) * widget.fontMetrics().lineSpacing())
+        self.assertEqual(len(NameLabel("bgm1_곡.mp3").lines(2000)), 1)
 
 
 if __name__ == "__main__":

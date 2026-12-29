@@ -21,7 +21,7 @@ from i18n import tr
 from scene_comments import CommentOrderDialog, ask_script
 from scene_library import match_cue_order, read_cue_order, write_cue_order
 from scene_tasks import every
-from ui_theme import ACCENT, CATEGORY_TINTS, Button, Card, Rows, arrange, ask, breakable, label, popup, row
+from ui_theme import ACCENT, CATEGORY_TINTS, Button, Card, NameLabel, Rows, arrange, ask, label, popup, row
 
 
 @dataclass(eq=False)  # Two entries for one file are still different entries.
@@ -56,7 +56,7 @@ class _MissingRow(Card):
     def __init__(self, order: CueOrderList, entry: OrderEntry) -> None:
         super().__init__(CATEGORY_TINTS[None], 6)
         self._order, self._entry = order, entry
-        self.box = row((label(breakable(tr("파일 없음 · {name}", name=entry.key)), muted=True, wrap=True), 1), margins=(8, 10, 8, 10))
+        self.box = row((NameLabel(tr("파일 없음 · {name}", name=entry.key), muted=True), 1), margins=(8, 10, 8, 10))
         self.setLayout(self.box)
 
     def mousePressEvent(self, event) -> None:

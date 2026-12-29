@@ -16,8 +16,8 @@ from scene_library import AUDIO_EXTENSIONS, SFX, VIDEO_EXTENSIONS, TrackSettings
 from scene_order import CueOrderList, OrderEntry
 from scene_settings import LABELS
 from scene_tasks import Mailbox, Scheduler, every
-from ui_theme import (BACKGROUND, CATEGORY_TINTS, Button, Card, CategoryBadge, CheckBox, Entry, LineLabel, Rows, Segments,
-                      Slider, arrange, breakable, category_actions, ask_category, column, label, pick_folder, popup, row,
+from ui_theme import (BACKGROUND, CATEGORY_TINTS, Button, Card, CategoryBadge, CheckBox, Entry, LineLabel, NameLabel, Rows, Segments,
+                      Slider, arrange, category_actions, ask_category, column, label, pick_folder, popup, row,
                       short_path)
 
 
@@ -42,7 +42,7 @@ class TrackRow(Card):
         name = title or path.stem
         if path.suffix.lower() in VIDEO_EXTENSIONS:
             name = tr("영상 · {name}", name=name)
-        self.title = label(breakable(name), bold=True, wrap=True)
+        self.title = NameLabel(name, bold=True)
         self.title.setMinimumWidth(64)
         self.loop_button: Button | None = None
         controls = transport_buttons(lambda action: panel.run(action, path, entry), narrow=True)
@@ -506,7 +506,7 @@ class TrackSettingsDialog(QDialog):
             form.addWidget(self.skip, len(values), 1)
             form.addWidget(self.loop, len(values) + 1, 0, 1, 2)
         self.message = label(tr("증폭 100%는 원본 음량입니다. 설정은 이 폴더에 저장됩니다."), size=12, wrap=True)
-        arrange(QVBoxLayout(self), label(breakable(path.name), bold=True, wrap=True), form, self.message,
+        arrange(QVBoxLayout(self), NameLabel(path.name, bold=True), form, self.message,
                 row((Button(tr("전역 기본값 사용"), lambda: self.save(reset=True)), 1), (Button(tr("저장"), self.save, accent=True), 1)),
                 margins=(16, 14, 16, 14), spacing=12)
 

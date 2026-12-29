@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 
-from PySide6.QtCore import QEventLoop, QTimer, QUrl, Qt
+from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QPlainTextEdit, QProgressBar, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget
 
@@ -764,9 +764,8 @@ class SceneApp(QWidget):
 def _wait(condition: Callable[[], bool], seconds: float) -> bool:
     deadline = time.monotonic() + seconds
     while not condition() and time.monotonic() < deadline:
-        loop = QEventLoop()
-        QTimer.singleShot(10, loop.quit)
-        loop.exec()
+        QApplication.processEvents()
+        time.sleep(.01)
     return condition()
 
 
@@ -790,6 +789,7 @@ def _packaging_self_test(report_path: Path, *, operation: tuple[str, str, str, s
         if app is not None:
             app.shut_down()
             app.deleteLater()
+            QApplication.processEvents()
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return bool(report["ok"])
 

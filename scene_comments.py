@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QComboBox, QDialog, QVBoxLayout, QWidget
 from backend import AppError
 from i18n import tr
 from scene_library import BGM, SFX, cue_number
-from ui_theme import (BACKGROUND, CATEGORY_TINTS, Button, Card, CheckBox, Rows, arrange, breakable, column, font, label,
+from ui_theme import (BACKGROUND, CATEGORY_TINTS, Button, Card, CheckBox, NameLabel, Rows, arrange, column, font, label,
                       pick_file, row)
 
 
@@ -266,7 +266,7 @@ class _MentionRow(Card):
         note = " ".join(mention.comment.text.split())
         self.choice: QComboBox | None = None
         if certain:
-            name = label(breakable(self._name(folder, self._paths[0])), bold=True, wrap=True)
+            name = NameLabel(self._name(folder, self._paths[0]), bold=True)
         else:
             name = self.choice = QComboBox()
             name.setFont(font(12))
@@ -307,7 +307,7 @@ class CommentOrderDialog(QDialog):
         self.setWindowTitle(tr("Word 댓글로 대본순 채우기"))
         self.resize(760, 620)
         self.setMinimumSize(560, 380)
-        self.name_label = label(bold=True, wrap=True)
+        self.name_label = NameLabel(bold=True)
         self.summary_label = label(muted=True, size=12, wrap=True)
         self.list = Rows()
         self.apply_button = Button("", self._apply, accent=True)
@@ -327,7 +327,7 @@ class CommentOrderDialog(QDialog):
     def _show(self, path: Path, comments: list[ScriptComment]) -> None:
         category = self.order.panel.deck.category
         mentions, unrelated = find_mentions(comments, CueMatcher(self.folder, self.tracks, category))
-        self.name_label.setText(breakable(Path(path).name))
+        self.name_label.setText(Path(path).name)
         self.list.clear()
         self.rows = [_MentionRow(mention, self.folder, self.tracks,
                                  category(mention.tracks[0]) if len(mention.tracks) == 1 else None, self._count) for mention in mentions]
