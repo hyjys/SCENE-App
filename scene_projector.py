@@ -198,7 +198,7 @@ class ProjectorWindow(QWidget):
         self._on_close = on_close
         self._frame: QImage | None = None
         self._opacity = 1.0
-        cover_window(self)
+        cover_window(self, takes_keys=True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
 
     def show_frame(self, frame: QImage | None, opacity: float) -> None:
@@ -217,7 +217,11 @@ class ProjectorWindow(QWidget):
         corner = QPoint((self.width() - size.width()) // 2, (self.height() - size.height()) // 2)
         painter.drawImage(QRect(corner, size), self._frame)
 
-    def closeEvent(self, event) -> None:
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self._on_close()
+
+    def closeEvent(self, event) -> None:  # Alt+F4 and the like.
         event.ignore()
         self._on_close()
 

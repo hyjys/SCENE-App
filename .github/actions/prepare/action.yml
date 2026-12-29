@@ -14,8 +14,9 @@ runs:
     - uses: astral-sh/setup-uv@v10.4.2
       with:
         enable-cache: true
+    # Python of the runner or the image would tie the app to that newer or incomplete system.
     - shell: bash
-      run: uv sync --locked --group build
+      run: uv sync --locked --group build ${{ runner.os != 'Windows' && '--managed-python' || '' }}
     - shell: bash
       run: uv run --no-sync tools/fetch_vendor.py
     - name: Reuse FluidSynth

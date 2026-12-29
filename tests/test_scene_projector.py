@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from support import FFMPEG, NO_WINDOW, QtCase
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
+from PySide6.QtTest import QTest
 
 from i18n import set_language
 from backend import AppError
@@ -174,6 +176,17 @@ class ProjectorWindowTests(QtCase):
         self.assertAlmostEqual(window.grab().toImage().pixelColor(shown.width() // 2, shown.height() // 2).red(), 100, delta=2)
         window.show_frame(frame, 0)
         self.assertEqual(window.grab().toImage().pixelColor(shown.width() // 2, shown.height() // 2), QColor("black"))
+
+    def test_escape_and_the_systems_close_command_end_the_video(self):
+        close = Mock()
+        window = ProjectorWindow(close)
+        self.addCleanup(window.deleteLater)
+        window.show()
+        QTest.keyClick(window, Qt.Key.Key_Space)
+        close.assert_not_called()
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+        window.close()
+        self.assertEqual(close.call_count, 2)
 
     def test_only_a_secondary_display_is_used_and_unplugging_stops(self):
         primary, second = Monitor("A", 0, 0, 800, 600, True), Monitor("B", 800, 0, 1600, 600, False)

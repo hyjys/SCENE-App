@@ -51,10 +51,14 @@ def list_monitors() -> list[Monitor]:
     return monitors
 
 
-def cover_window(widget: QWidget) -> None:
-    """Make a window that stays on top without taking the keyboard from the operator."""
-    widget.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
-                          | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+def cover_window(widget: QWidget, *, takes_keys: bool = False) -> None:
+    """Make a window that stays on top and appears without taking the keyboard from the operator.
+
+    With ``takes_keys`` a click on it still lets it receive keys.
+    """
+    flags = (Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+             | Qt.WindowType.NoDropShadowWindowHint)
+    widget.setWindowFlags(flags if takes_keys else flags | Qt.WindowType.WindowDoesNotAcceptFocus)
     widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
     widget.setCursor(Qt.CursorShape.BlankCursor)
 
