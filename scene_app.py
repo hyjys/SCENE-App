@@ -25,7 +25,7 @@ from scene_settings import DEFAULTS, load_settings, save_settings, validate_sett
 from scene_tasks import Mailbox, Scheduler, every
 from scene_updates import check_for_update, download_update, launch_installer
 from scene_video import convert_scene_video, download_scene_video
-from ui_theme import (BACKGROUND, CATEGORY_COLORS, CATEGORY_LABELS, VERSION, Button, Card, CheckBox, Entry, LineLabel, Rows,
+from ui_theme import (CATEGORY_COLORS, CATEGORY_LABELS, VERSION, Button, Card, CheckBox, Entry, LineLabel, Rows,
                       Segments, arrange, ask, column, fit_window, font, font_report, label, pick_file, prepare_ui, row,
                       set_text_color, show_error)
 from ui_translations import get_language, set_language, tr

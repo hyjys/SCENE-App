@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QWidget
 
 from i18n import set_language
 from scene_library import TrackSettings
-from scene_player import PcmPlayer
 from scene_settings import DEFAULTS
 import scene_stage as stage
 from scene_stage import LOCAL, WEB
