@@ -303,6 +303,7 @@ class NameLabel(QLabel):
     def __init__(self, text: str = "", *, muted: bool = False, size: int = 13, bold: bool = False) -> None:
         super().__init__(text)
         _dress(self, muted, size, bold)
+        self.setWordWrap(True)  # Without it Qt drops the height for width again when the font arrives.
         policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)

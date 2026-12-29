@@ -106,6 +106,13 @@ def without_chromium_backend() -> Iterator[None]:
                 shutil.move(away, path)
 
 
+def copy_app(source: Path, target: Path) -> None:
+    if MACOS:  # Data files beside the program keep their signature in extended attributes, which Python does not copy.
+        run("ditto", source, target)
+    else:
+        shutil.copytree(source, target, symlinks=True)
+
+
 def compile_app() -> None:
     """Compile to a folder with the program and its libraries, which starts without unpacking."""
     output = BUILD / "nuitka"
@@ -136,7 +143,7 @@ def compile_app() -> None:
         run(sys.executable, "-m", "nuitka", *options, ROOT / "scene_app.py", cwd=ROOT)
     shutil.rmtree(STAGE.parent, ignore_errors=True)
     STAGE.parent.mkdir(parents=True)
-    shutil.copytree(output / ("scene_app.app" if MACOS else "scene_app.dist"), STAGE, symlinks=True)
+    copy_app(output / ("scene_app.app" if MACOS else "scene_app.dist"), STAGE)
     if not EXECUTABLE.is_file():
         raise FileNotFoundError(f"Nuitka did not create {EXECUTABLE}")
 
@@ -293,7 +300,7 @@ def pack() -> None:
         image = BUILD / "dmg"
         shutil.rmtree(image, ignore_errors=True)
         image.mkdir()
-        shutil.copytree(STAGE, image / STAGE.name, symlinks=True)
+        copy_app(STAGE, image / STAGE.name)
         (image / "Applications").symlink_to("/Applications")
         for name in ("LICENSE", "사용법.txt", "README.en.md"):
             shutil.copy2(RESOURCES / name, image / name)

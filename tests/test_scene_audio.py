@@ -607,6 +607,16 @@ class FolderPanelTests(QtCase):
         self.assertNotIn(nested.parent.parent, self.panel._expanded_folders)
         self.assertIn(nested.parent, self.panel._expanded_folders)
 
+    def test_a_long_name_makes_its_row_higher_instead_of_being_cut_off(self):
+        short, long = self.make_file("bgm1_a.wav"), self.make_file("bgm2_" + "VeryLongTitle" * 9 + ".wav")
+        self.panel.resize(500, 600)
+        self.panel.load_folder(self.folder)
+        self.settle()
+        title = self.panel._rows[long].title
+        self.assertGreater(len(title.lines(title.width())), 2)
+        self.assertGreaterEqual(title.height(), title.heightForWidth(title.width()))
+        self.assertGreater(self.panel._rows[long].height(), self.panel._rows[short].height())
+
     def test_a_cue_that_ran_out_stops_the_clock_of_the_panel(self):
         cue = self.make_file("bgm1_a.wav")
         self.panel.load_folder(self.folder)

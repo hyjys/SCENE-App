@@ -15,6 +15,7 @@ import time
 
 from PySide6.QtCore import QIODevice, QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtMultimedia import QAudio, QAudioFormat, QAudioSink, QMediaDevices
+from shiboken6 import delete
 
 from backend import AppError
 from i18n import tr
@@ -223,7 +224,7 @@ class _Voice:
     def _finish(self) -> None:
         self.ended = True
         self._timers[0].stop()
-        self._drop_sink()
+        QTimer.singleShot(0, self._timers[0], self._drop_sink)  # The device may be the one reporting this.
 
     def pause(self) -> None:
         self._paused = True
@@ -259,10 +260,16 @@ class _Voice:
                 self._timers[1].start(max(0, wrapped * 1000 // self._pcm.rate))
 
     def _drop_sink(self) -> None:
+        """Destroy the device, then its stream, here and now.
+
+        Left to deleteLater() and Python, the interface thread could free the
+        stream while this thread still takes down the device that reads it.
+        """
         sink, self._sink = self._sink, None
         if sink is not None:
             sink.reset()
-            sink.deleteLater()
+            delete(sink)
+            delete(self.stream)  # Its Python part keeps answering position().
 
     def close(self) -> None:
         self._closed = True
