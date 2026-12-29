@@ -73,7 +73,7 @@ def download_scene_audio(url: str, number: str, title: str, runner: backend.Proc
     output_name = scene_output_name(number, title, category)
     runner.check_cancelled()
     backend._validate_url(url)
-    backend._executable("ffmpeg.exe")
+    backend._executable("ffmpeg")
     info = backend.fetch_formats(url, runner)
     runner.check_cancelled()
     audio = _select_audio(info, runner)
@@ -120,9 +120,8 @@ def _validate_midi_chunks(source: Path) -> None:
 def _render_midi(source: Path, destination: Path, runner: backend.ProcessRunner) -> Path:
     runner.check_cancelled()
     _validate_midi_chunks(source)
-    runtime = backend.app_dir() / "vendor" / "fluidsynth"
-    synth = runtime / "fluidsynth.exe"
-    soundfont = runtime / "FluidR3_GM.sf3"
+    synth = backend.tool_path("fluidsynth")
+    soundfont = synth.with_name("FluidR3_GM.sf3")
     for path in (synth, soundfont):
         if not path.is_file():
             raise backend.AppError(tr("내장 MIDI 구성 요소를 찾을 수 없습니다.\n{path}", path=path))
@@ -133,9 +132,9 @@ def _render_midi(source: Path, destination: Path, runner: backend.ProcessRunner)
     runner.emit("progress", None)
     command = [str(synth), "-n", "-i", "-F", str(destination), "-T", "wav", "-O", "s16",
                "-r", "44100", "-o", "synth.dynamic-sample-loading=1", str(soundfont), str(source)]
-    # FluidSynth automatically loads configuration from these Windows folders.
+    # FluidSynth automatically loads configuration from these folders.
     # Omit them only in this child so installed configs cannot replace FluidR3.
-    lines = runner.run(command, cwd=destination.parent, without_env=("USERPROFILE", "PROGRAMDATA"))
+    lines = runner.run(command, cwd=destination.parent, without_env=("USERPROFILE", "PROGRAMDATA", "HOME"))
     runner.check_cancelled()
     # Some FluidSynth render failures are reported only on stderr, with exit 0.
     errors = [line for line in lines if line.startswith(("fluidsynth: error:", "fluidsynth: panic:"))]
@@ -169,10 +168,10 @@ def convert_scene_file(source: Path, number: str, title: str, runner: backend.Pr
     runner.check_cancelled()
     midi = is_midi_source(source)
     source = _read_local_audio(source)
-    backend._executable("ffmpeg.exe")
-    downloads = backend.app_dir() / "Downloads"
+    backend._executable("ffmpeg")
+    downloads = backend.downloads_dir()
     try:
-        downloads.mkdir(exist_ok=True)
+        downloads.mkdir(parents=True, exist_ok=True)
         work_dir = Path(tempfile.mkdtemp(prefix=".gui-yt-dlp-", dir=downloads))
     except OSError as exc:
         raise backend.AppError(tr("다운로드 폴더에 파일을 쓸 수 없습니다.\n{directory}\n{error}", directory=downloads, error=exc)) from exc

@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import tkinter as tk
 
-import customtkinter as ctk
+from PySide6.QtWidgets import QStackedLayout, QWidget
 
 from backend import AppError
 from i18n import tr
 from scene_library import bounded_number
-from ui_theme import button, font, label
+from ui_theme import Button, Card, Entry, Segments, Slider, label, row
 
 
 @dataclass(frozen=True)
-class Slider:
+class Range:
     key: str
     title: str
     low: float
@@ -34,98 +33,82 @@ class Choice:
 @dataclass(frozen=True)
 class Form:
     """``apply`` and ``preview`` receive the values by key."""
-    controls: tuple[Slider | Choice, ...]
+    controls: tuple[Range | Choice, ...]
     apply: Callable[[dict], None]
     preview: Callable[[dict], None] | None = None
 
 
-class _Page(ctk.CTkFrame):
+class _Page(QWidget):
     """One effect's settings, which keep their values while another effect is open."""
 
-    def __init__(self, parent: EffectBar, form: Form) -> None:
-        super().__init__(parent, fg_color="transparent")
-        self.bar, self.form = parent, form
-        self.readers: dict[str, Callable[[], object]] = {}
+    def __init__(self, bar: EffectBar, form: Form) -> None:
+        super().__init__()
+        self._bar, self.form = bar, form
+        self.fields: dict[str, Entry | Segments] = {}
+        items = []
         for control in form.controls:
-            if isinstance(control, Slider):
-                self._add_slider(control)
-            else:
-                self._add_choice(control)
-        close = button(self, text="✕", compact=True, width=28, command=parent.on_close)
-        close.pack(side="right", padx=(4, 8), pady=5)
-        self.apply_button = button(self, text=tr("적용"), accent=True, compact=True, width=56,
-                                   command=lambda: self.submit(form.apply))
-        self.apply_button.pack(side="right", padx=(4, 0), pady=5)
-        self.buttons = [self.apply_button]
+            items += self._range(control) if isinstance(control, Range) else self._choice(control)
+        self.buttons = [Button(tr("적용"), lambda: self.submit(form.apply), accent=True, compact=True)]
         if form.preview is not None:
-            preview = button(self, text=tr("미리듣기"), compact=True, width=66, command=lambda: self.submit(form.preview))
-            preview.pack(side="right", padx=(4, 0), pady=5)
-            self.buttons.append(preview)
+            self.buttons.insert(0, Button(tr("미리듣기"), lambda: self.submit(form.preview), compact=True))
+        self.setLayout(row(*items, 1, *self.buttons, Button("×", bar.on_close, compact=True, narrow=True, width=28),
+                           margins=(10, 5, 8, 5), spacing=5))
 
-    def _add_slider(self, control: Slider) -> None:
-        label(self, text=control.title, size=12).pack(side="left", padx=(10, 4), pady=5)
-        value = tk.StringVar(self, f"{control.initial:g}")
-        steps = round((control.high - control.low) / control.step)
-        slider = ctk.CTkSlider(self, from_=control.low, to=control.high, number_of_steps=steps, width=76, height=16,
-                               command=lambda moved: value.set(f"{round(moved / control.step) * control.step + 0.0:g}"))
-        slider.set(control.initial)
-        slider.pack(side="left")
-        entry = ctk.CTkEntry(self, textvariable=value, width=44, height=26, font=font(12), justify="right")
-        entry.pack(side="left", padx=(3, 0))
+    def _range(self, control: Range) -> list[QWidget]:
+        slider = Slider(control.low, control.high, control.initial, control.step, width=76)
+        field = Entry(f"{control.initial:g}", width=46, height=26)
+        slider.moved.connect(lambda value: field.setText(f"{value:g}"))
 
-        def follow(_event) -> None:
+        def follow(text: str) -> None:
             try:
-                slider.set(max(control.low, min(control.high, float(value.get()))))
+                slider.set(max(control.low, min(control.high, float(text))))
             except ValueError:
                 pass  # Checked when it is applied.
 
-        entry.bind("<KeyRelease>", follow)
-        entry.bind("<Return>", lambda _event: self.submit(self.form.apply))
-        self.readers[control.key] = value.get
+        field.textEdited.connect(follow)
+        field.returnPressed.connect(lambda: self.submit(self.form.apply))
+        self.fields[control.key] = field
+        return [label(control.title, size=12), slider, field]
 
-    def _add_choice(self, control: Choice) -> None:
-        names = dict(control.options)
-        value = tk.StringVar(self, names[control.initial])
-        ctk.CTkSegmentedButton(self, values=list(names.values()), variable=value, font=font(12), height=26).pack(
-            side="left", padx=(10, 0), pady=5)
-        self.readers[control.key] = lambda: next(key for key, text in names.items() if text == value.get())
+    def _choice(self, control: Choice) -> list[QWidget]:
+        choice = Segments(control.options, size=12, height=26)
+        choice.set(control.initial)
+        self.fields[control.key] = choice
+        return [choice]
 
     def values(self) -> dict:
-        result = {}
-        for control in self.form.controls:
-            value = self.readers[control.key]()
-            if isinstance(control, Slider):
-                value = bounded_number(value, control.title, control.low, control.high)
-            result[control.key] = value
-        return result
+        return {control.key: bounded_number(self.fields[control.key].text(), control.title, control.low, control.high)
+                if isinstance(control, Range) else self.fields[control.key].value() for control in self.form.controls}
 
     def submit(self, action: Callable[[dict], None]) -> None:
         try:
             values = self.values()
         except AppError as exc:
-            self.bar.on_error(str(exc))
+            self._bar.on_error(str(exc))
             return
         action(values)
 
 
-class EffectBar(ctk.CTkFrame):
-    """Shows one effect's page. Pages are built once: discarded Tk variables could
-    otherwise be finalized on a worker thread, which has to wait for the interface."""
+class EffectBar(Card):
+    """Shows one effect's page; each page is built once."""
 
-    def __init__(self, parent, *, on_error: Callable[[str], None], on_close: Callable[[], None]) -> None:
-        super().__init__(parent, fg_color="#eaf1fc", corner_radius=8)
+    def __init__(self, *, on_error: Callable[[str], None], on_close: Callable[[], None]) -> None:
+        super().__init__("#eaf1fc")
         self.on_error, self.on_close = on_error, on_close
-        self.page: _Page | None = None
+        self._stack = QStackedLayout(self)
         self._pages: dict[str, _Page] = {}
+        self.setFixedHeight(38)
 
     @property
-    def buttons(self) -> list[ctk.CTkButton]:
+    def page(self) -> _Page | None:
+        return self._stack.currentWidget()
+
+    @property
+    def buttons(self) -> list[Button]:
         return self.page.buttons if self.page is not None else []
 
-    def show(self, name: str, form: Form) -> None:
+    def show_form(self, name: str, form: Form) -> None:
         if name not in self._pages:
             self._pages[name] = _Page(self, form)
-        if self.page is not None:
-            self.page.pack_forget()
-        self.page = self._pages[name]
-        self.page.pack(fill="x")
+            self._stack.addWidget(self._pages[name])
+        self._stack.setCurrentWidget(self._pages[name])

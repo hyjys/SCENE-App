@@ -123,7 +123,7 @@ class _Work:
 
     def filter(self, inputs: list[Path], graph: str) -> Path:
         output, pcm = self.path(), self.base.pcm
-        command = [str(backend._executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        command = [str(backend._executable("ffmpeg")), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         for path in inputs:
             command += ["-i", str(path)]
         self.runner.run(command + ["-filter_complex", graph + "[out]", "-map", "[out]", "-c:a", "pcm_s16le",

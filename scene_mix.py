@@ -1,4 +1,4 @@
-"""Tracks of a multitrack mix and their rendering, without Tk.
+"""Tracks of a multitrack mix and their rendering, without an interface.
 
 A mix is a tuple of immutable tracks whose clips point into decoded audio, so
 undo is keeping the previous tuple and trimming a clip never loses its sound.
@@ -155,7 +155,7 @@ def render(mix: Mix, output: Path, runner: ProcessRunner) -> Path:
     try:
         # A file, since a mix of many clips exceeds the longest Windows command line.
         script.write_text(text, encoding="utf-8")
-        command = [str(backend._executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        command = [str(backend._executable("ffmpeg")), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         for path in paths:
             command += ["-i", str(path)]
         runner.run(command + ["-/filter_complex", str(script), "-map", "[out]", "-c:a", "pcm_s16le",

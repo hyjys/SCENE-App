@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog
 import uuid
 
-import customtkinter as ctk
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QGridLayout, QScrollBar, QVBoxLayout, QWidget
 
 import backend
 from backend import AppError
@@ -18,39 +18,74 @@ import scene_cache
 from scene_library import bounded_number, guess_category
 import scene_mix as mixing
 from scene_mix import RATE, Clip, Mix, Track
-from scene_wave_view import CueTable, TimeView, format_position, parse_position, shorten
+from scene_wave_view import RULER, CueTable, TimeView, band, fill, format_position, parse_position, write
 import scene_waveform as wave
-from ui_theme import (ACCENT, BACKGROUND, CATEGORY_COLORS, CATEGORY_TINTS, CATEGORY_WAVES, MUTED, TEXT, button, font,
-                      label)
+from ui_theme import (ACCENT, BACKGROUND, CATEGORY_COLORS, CATEGORY_TINTS, CATEGORY_WAVES, MUTED, TEXT, Button, Card, Entry,
+                      LineLabel, Slider, arrange, column, label, pick_files, pick_mp3, row)
 
 
 _LANE, _HEAD = 76, 128
 
 
-class MixView(TimeView):
-    """Track lanes with draggable clips. Names, mute and solo are drawn beside them."""
+class _Heads(QWidget):
+    """Names, mute and solo beside the lanes."""
 
-    def __init__(self, parent, *, on_select: Callable[[], None], on_change: Callable[[Mix, tuple[int, int | None]], None]) -> None:
-        super().__init__(parent)
-        self.on_select, self.on_change = on_select, on_change
+    def __init__(self, view: MixView) -> None:
+        super().__init__()
+        self.view = view
+        self.setFixedWidth(_HEAD)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.view.press_head(event.position())
+
+    def wheelEvent(self, event) -> None:
+        self.view.scroll_lanes(event.angleDelta().y() / 120)
+        event.accept()
+
+    def paintEvent(self, _event) -> None:
+        painter, view = QPainter(self), self.view
+        painter.fillRect(self.rect(), QColor("white"))
+        for index, track in enumerate(view.shown):
+            top, bottom = view.lane(index)
+            if bottom < RULER or top > self.height():
+                continue
+            chosen = index == view.selected[0]
+            painter.setPen(QPen(QColor(ACCENT if chosen else "#c5d0e0"), 2 if chosen else 1))
+            painter.setBrush(QColor(CATEGORY_TINTS[track.category]))
+            painter.drawRect(QRectF(1, top + 1, _HEAD - 3, _LANE - 3))
+            write(painter, QRectF(8, top + 8, _HEAD - 16, 24), track.name, TEXT, 12, bold=True)
+            for left, text, on, color in ((8, "M", track.muted, "#b91c1c"), (40, "S", track.solo, "#15803d")):
+                box = QRectF(left, top + 42, 26, 22)
+                painter.fillRect(box, QColor(color if on else "#dbe4f1"))
+                write(painter, box, text, "white" if on else TEXT, 11, bold=True, align=Qt.AlignmentFlag.AlignCenter)
+            write(painter, QRectF(70, top + 42, _HEAD - 78, 22), f"{track.volume:g}%", MUTED, 11, bold=True,
+                  align=Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+        painter.fillRect(QRectF(0, 0, _HEAD, RULER), QColor(BACKGROUND))
+
+
+class MixView(TimeView):
+    """Track lanes with draggable clips."""
+
+    selected_changed = Signal()
+
+    def __init__(self, *, on_change: Callable[[Mix, tuple[int, int | None]], None]) -> None:
+        super().__init__()
+        self.on_change = on_change
         self.mix: Mix = ()
         self.selected: tuple[int, int | None] = (0, None)
         self.cursor = 0
-        self.top = 0.0  # Scrolled height, in pixels.
         self._drag_from: tuple[str, float, Clip] | None = None  # What is held, where, and as it was.
         self._drag_mix: Mix | None = None
         self._moved = False
         self._outlines: dict[tuple, list] = {}
-        self.columnconfigure(1, weight=1)
-        self.rowconfigure(0, weight=1)
-        self.heads = tk.Canvas(self, background="white", highlightthickness=0, width=self.px(_HEAD), height=self.px(180))
-        self.heads.grid(row=0, column=0, sticky="ns", padx=(6, 0), pady=(6, 0))
-        self.canvas.grid(row=0, column=1, sticky="nsew", pady=(6, 0))
-        self.scrollbar.grid(row=1, column=1, sticky="ew", pady=(0, 4))
-        self.lanes_bar = ctk.CTkScrollbar(self, command=self._scroll_lanes, width=14)
-        self.lanes_bar.grid(row=0, column=2, sticky="ns", padx=(0, 2), pady=(6, 0))
-        self.heads.bind("<Button-1>", self._press_head)
-        self.heads.bind("<MouseWheel>", self._wheel_lanes)
+        self.heads = _Heads(self)
+        self.lanes_bar = QScrollBar(Qt.Orientation.Vertical)
+        self.lanes_bar.valueChanged.connect(lambda _value: self.redraw())
+
+    def redraw(self) -> None:
+        super().redraw()
+        self.heads.update()
 
     # Contents -----------------------------------------------------------------
 
@@ -77,11 +112,12 @@ class MixView(TimeView):
     def _dragging(self) -> bool:
         return self._drag_from is not None
 
-    def show(self, mix: Mix, selected: tuple[int, int | None]) -> None:
+    def show_mix(self, mix: Mix, selected: tuple[int, int | None]) -> None:
         self.mix, self.selected = mix, selected
         self._drag_from = self._drag_mix = None
         if len(self._outlines) > 200:
             self._outlines.clear()
+        self._sync_lanes()
         self._reveal(selected[0])
         if self._fitted:
             self.fit()
@@ -90,52 +126,58 @@ class MixView(TimeView):
 
     def set_cursor(self, frame: int) -> None:
         self.cursor = self._clamp(frame)
-        self.redraw_soon()
-        self.on_select()
+        self.redraw()
+        self.selected_changed.emit()
 
     # Lanes --------------------------------------------------------------------
 
     @property
     def _room(self) -> int:
-        return max(1, self.canvas.winfo_height() - self.px(24))
+        return max(1, self.height() - RULER)
 
-    def _lane(self, index: int) -> tuple[float, float]:
-        top = self.px(24) + index * self.px(_LANE) - self.top
-        return top, top + self.px(_LANE)
+    @property
+    def _taller(self) -> bool:
+        return self.lanes_bar.maximum() > 0
+
+    def _sync_lanes(self) -> None:
+        self.lanes_bar.setPageStep(self._room)
+        self.lanes_bar.setSingleStep(_LANE // 2)
+        self.lanes_bar.setRange(0, max(0, len(self.mix) * _LANE - self._room))
+        self.lanes_bar.setEnabled(self._taller)
+
+    def resizeEvent(self, event) -> None:
+        self._sync_lanes()
+        super().resizeEvent(event)
+
+    def lane(self, index: int) -> tuple[float, float]:
+        top = RULER + index * _LANE - self.lanes_bar.value()
+        return top, top + _LANE
 
     def _lane_at(self, y: float) -> int:
-        return int((y - self.px(24) + self.top) // self.px(_LANE))
-
-    def _set_top(self, top: float) -> None:
-        self.top = max(0.0, min(top, len(self.mix) * self.px(_LANE) - self._room))
-        self.redraw_soon()
+        return int((y - RULER + self.lanes_bar.value()) // _LANE)
 
     def _reveal(self, index: int) -> None:
-        height = self.px(_LANE)
-        self._set_top(min(index * height, max(self.top, (index + 1) * height - self._room)))
+        self.lanes_bar.setValue(min(index * _LANE, max(self.lanes_bar.value(), (index + 1) * _LANE - self._room)))
 
-    def _scroll_lanes(self, action: str, value: str, unit: str = "units") -> None:
-        total = len(self.mix) * self.px(_LANE)
-        self._set_top(float(value) * total if action == "moveto" else self.top + float(value) * self.px(_LANE) / 2)
+    def scroll_lanes(self, turns: float) -> None:
+        self.lanes_bar.setValue(round(self.lanes_bar.value() - turns * _LANE / 2))
 
-    def _wheel_lanes(self, event) -> str:
-        self._set_top(self.top - event.delta / 120 * self.px(_LANE) / 2)
-        return "break"
-
-    def _wheel(self, event) -> str:
-        taller = len(self.mix) * self.px(_LANE) > self._room
-        if taller and not event.state & 0x5:  # Neither Shift nor Control.
-            return self._wheel_lanes(event)
-        return super()._wheel(event)
+    def wheelEvent(self, event) -> None:
+        sideways = event.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)
+        if self._taller and not sideways and event.angleDelta().y():
+            self.scroll_lanes(event.angleDelta().y() / 120)
+            event.accept()
+        else:
+            super().wheelEvent(event)
 
     # Pointer ------------------------------------------------------------------
 
     def _hit(self, x: float, y: float) -> tuple[int, int | None, str]:
         """Track, clip and the part of the clip under the pointer."""
         index = self._lane_at(y)
-        if y < self.px(24) or not 0 <= index < len(self.mix):
+        if y < RULER or not 0 <= index < len(self.mix):
             return -1, None, ""
-        reach = self.px(5)
+        reach = 5
         for clip_index in reversed(range(len(self.mix[index].clips))):
             clip = self.mix[index].clips[clip_index]
             left, right = self._x(clip.offset), self._x(clip.stop)
@@ -148,158 +190,124 @@ class MixView(TimeView):
                 return index, clip_index, "body"
         return index, None, ""
 
-    def _hover(self, event) -> None:
-        part = self._hit(event.x, event.y)[2]
-        self.canvas.configure(cursor={"body": "fleur", "": ""}.get(part, "sb_h_double_arrow"))
-
-    def _press_head(self, event) -> None:
-        self.canvas.focus_set()
-        index = self._lane_at(event.y)
-        if event.y < self.px(24) or not 0 <= index < len(self.mix):
+    def press_head(self, at: QPointF) -> None:
+        self.setFocus()
+        index = self._lane_at(at.y())
+        if at.y() < RULER or not 0 <= index < len(self.mix):
             return
-        top, _bottom = self._lane(index)
-        track = self.mix[index]
+        track, height = self.mix[index], at.y() - self.lane(index)[0]
         self.selected = index, None
-        if self.px(40) <= event.y - top <= self.px(66) and event.x < self.px(68):
-            values = {"muted": not track.muted} if event.x < self.px(36) else {"solo": not track.solo}
+        if 40 <= height <= 66 and at.x() < 68:
+            values = {"muted": not track.muted} if at.x() < 36 else {"solo": not track.solo}
             self.on_change(mixing.change_track(self.mix, index, **values), self.selected)
         else:
-            self.redraw_soon()
-            self.on_select()
+            self.redraw()
+            self.selected_changed.emit()
 
-    def _press(self, event) -> None:
-        self.canvas.focus_set()
-        if not self.mix:
+    def mousePressEvent(self, event) -> None:
+        if not self.mix or event.button() != Qt.MouseButton.LeftButton:
             return
-        index, clip_index, part = self._hit(event.x, event.y)
+        x, y = event.position().x(), event.position().y()
+        index, clip_index, part = self._hit(x, y)
         if index >= 0:
             self.selected = index, clip_index
         if clip_index is None:
-            self.set_cursor(self._frame(event.x))
+            self.set_cursor(self._frame(x))
             return
-        self._drag_from = part, self.start + event.x * self.frames_per_pixel, self.mix[index].clips[clip_index]
+        self._drag_from = part, self.start + x * self.frames_per_pixel, self.mix[index].clips[clip_index]
         self._moved = False
-        self.redraw_soon()
-        self.on_select()
+        self.redraw()
+        self.selected_changed.emit()
 
-    def _drag(self, event) -> None:
+    def mouseMoveEvent(self, event) -> None:
+        x, y = event.position().x(), event.position().y()
         if self._drag_from is None:
+            part = self._hit(x, y)[2]
+            self.setCursor({"body": Qt.CursorShape.SizeAllCursor, "": Qt.CursorShape.ArrowCursor}.get(part, Qt.CursorShape.SizeHorCursor))
             return
         part, origin, clip = self._drag_from
-        shift = round(self.start + event.x * self.frames_per_pixel - origin)
-        if not self._moved and abs(shift) < self.px(3) * self.frames_per_pixel and self._lane_at(event.y) == self.selected[0]:
+        shift = round(self.start + x * self.frames_per_pixel - origin)
+        if not self._moved and abs(shift) < 3 * self.frames_per_pixel and self._lane_at(y) == self.selected[0]:
             return  # A click is not a move.
         self._moved = True
-        reach = round(self.px(6) * self.frames_per_pixel)
         index, clip_index = self.selected
         if part == "body":
-            offset = mixing.snap(self.mix, clip, clip.offset + shift, reach, (self.cursor,))
-            target = max(0, min(len(self.mix) - 1, self._lane_at(event.y)))
-            self._drag_mix, _place = mixing.move_clip(self.mix, index, clip_index, offset, target)
+            offset = mixing.snap(self.mix, clip, clip.offset + shift, round(6 * self.frames_per_pixel), (self.cursor,))
+            self._drag_mix, _place = mixing.move_clip(self.mix, index, clip_index, offset, self._target_lane(y))
         else:
-            first, last = clip.offset, clip.stop
-            if part == "start":
-                first += shift
-            else:
-                last += shift
+            first, last = clip.offset + (shift if part == "start" else 0), clip.stop + (shift if part == "end" else 0)
             self._drag_mix = mixing.change_clip(self.mix, index, clip_index, clip.resized(first, last))
-        self.redraw_soon()
+        self.redraw()
 
-    def _release(self, event) -> None:
+    def _target_lane(self, y: float) -> int:
+        return max(0, min(len(self.mix) - 1, self._lane_at(y)))
+
+    def mouseReleaseEvent(self, event) -> None:
         if self._drag_from is None:
             return
         part, _origin, _clip = self._drag_from
-        self._drag(event)
+        self.mouseMoveEvent(event)
         mix, moved = self._drag_mix, self._moved
         self._drag_from = self._drag_mix = None
         if not moved:
-            self.set_cursor(self._frame(event.x))  # A plain click also marks where to play or split.
+            self.set_cursor(self._frame(event.position().x()))  # A plain click also marks where to play or split.
             return
         if mix is None or mix == self.mix:
-            self.redraw_soon()
+            self.redraw()
             return
         index, clip_index = self.selected
         if part == "body":
-            target = max(0, min(len(mix) - 1, self._lane_at(event.y)))
+            target = self._target_lane(event.position().y())
             clip_index = clip_index if target == index else len(mix[target].clips) - 1
             index = target
         self.on_change(mix, (index, clip_index))
 
     # Drawing ------------------------------------------------------------------
 
-    def redraw(self) -> None:
-        canvas, heads = self.canvas, self.heads
-        canvas.delete("all")
-        heads.delete("all")
+    def draw(self, painter: QPainter) -> None:
         if not self.mix:
-            canvas.create_text(self.width / 2, canvas.winfo_height() / 2, fill=MUTED, font=self.text_font(13), justify="center",
-                               width=self.width * .85,
-                               text=tr("왼쪽 목록에서 음원을 두 번 눌러 트랙으로 추가하세요.\n조각을 끌어 위치를 맞추고, 양 끝을 끌어 길이를 조절합니다."))
-            self.scrollbar.set(0, 1)
-            self.show_bar(self.lanes_bar, False)
+            self._draw_message(painter, tr("왼쪽 목록에서 음원을 두 번 눌러 트랙으로 추가하세요.\n조각을 끌어 위치를 맞추고, 양 끝을 끌어 길이를 조절합니다."))
             return
-        end = self.start + self.width * self.frames_per_pixel
-        self.scrollbar.set(self.start / self.frames, min(1, end / self.frames))
-        total = max(1, len(self.mix) * self.px(_LANE))
-        self.lanes_bar.set(self.top / total, min(1, (self.top + self._room) / total))
-        self.show_bar(self.lanes_bar, total > self._room)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         sounding = {track.key for track in mixing.audible(self.shown)}
         for index, track in enumerate(self.shown):
-            top, bottom = self._lane(index)
-            if bottom < self.px(24) or top > canvas.winfo_height():
+            top, bottom = self.lane(index)
+            if bottom < RULER or top > self.height():
                 continue
             chosen = index == self.selected[0]
-            canvas.create_rectangle(0, top, self.width, bottom - 1, width=0, fill="#eef3fb" if chosen else "#f8fafd")
-            canvas.create_line(0, bottom - 1, self.width, bottom - 1, fill="#c5d0e0")
+            painter.fillRect(QRectF(0, top, self.width(), _LANE - 1), QColor("#eef3fb" if chosen else "#f8fafd"))
+            painter.setPen(QColor("#c5d0e0"))
+            painter.drawLine(QPointF(0, bottom - 1), QPointF(self.width(), bottom - 1))
             for clip_index, clip in enumerate(track.clips):
-                self._draw_clip(track, clip, top, bottom, track.key in sounding,
+                self._draw_clip(painter, track, clip, top, bottom, track.key in sounding,
                                 chosen and clip_index == self.selected[1] and self._drag_mix is None)
-            self._draw_head(track, top, bottom, chosen)
-        self._draw_ruler(end)
-        heads.create_rectangle(0, 0, self.px(_HEAD), self.px(24), fill=BACKGROUND, width=0)
+        self._draw_ruler(painter)
         x = self._x(self.cursor)
-        canvas.create_line(x, self.px(16), x, canvas.winfo_height(), fill=TEXT, width=max(1, self.px(1)))
-        canvas.create_line(0, 0, 0, 0, fill="#dc2626", width=max(1, self.px(1.5)), tags="playhead")
-        self._draw_playhead()
+        painter.setPen(QColor(TEXT))
+        painter.drawLine(QPointF(x, 16), QPointF(x, self.height()))
 
-    def _draw_head(self, track: Track, top: float, bottom: float, chosen: bool) -> None:
-        heads, bold, small = self.heads, self.text_font(12, "bold"), self.text_font(11, "bold")
-        width = self.px(_HEAD)
-        heads.create_rectangle(0, top, width - 1, bottom - 1, fill=CATEGORY_TINTS[track.category],
-                               outline=ACCENT if chosen else "#c5d0e0", width=self.px(2) if chosen else 1)
-        heads.create_text(self.px(8), top + self.px(20), anchor="w", fill=TEXT, font=bold,
-                          text=shorten(track.name, bold, width - self.px(16)))
-        for left, text, on, color in ((8, "M", track.muted, "#b91c1c"), (40, "S", track.solo, "#15803d")):
-            heads.create_rectangle(self.px(left), top + self.px(42), self.px(left + 26), top + self.px(64), width=0,
-                                   fill=color if on else "#dbe4f1")
-            heads.create_text(self.px(left + 13), top + self.px(53), text=text, font=small, fill="white" if on else TEXT)
-        heads.create_text(width - self.px(8), top + self.px(53), anchor="e", fill=MUTED, font=small, text=f"{track.volume:g}%")
-
-    def _draw_clip(self, track: Track, clip: Clip, top: float, bottom: float, sounding: bool, chosen: bool) -> None:
-        canvas = self.canvas
+    def _draw_clip(self, painter: QPainter, track: Track, clip: Clip, top: float, bottom: float, sounding: bool, chosen: bool) -> None:
         left, right = self._x(clip.offset), self._x(clip.stop)
-        if right < 0 or left > self.width:
+        if right < 0 or left > self.width():
             return
-        gap = self.px(5)
+        gap = 5
         color = CATEGORY_WAVES[track.category] if sounding else "#b4c1d4"
-        canvas.create_rectangle(left, top + gap, right, bottom - gap, fill="white",
-                                outline=ACCENT if chosen else color, width=self.px(2) if chosen else 1)
+        painter.setPen(QPen(QColor(ACCENT if chosen else color), 2 if chosen else 1))
+        painter.setBrush(QColor("white"))
+        painter.drawRect(QRectF(left, top + gap, right - left, bottom - top - 2 * gap))
         first = max(0, int(-left))
-        count = min(round(right - left), self.width + int(max(0, -left))) - first
+        count = min(round(right - left), self.width() + int(max(0, -left))) - first
         if count >= 2:
-            middle, half = (top + bottom) / 2, (bottom - top) / 2 - gap - self.px(3)
+            half = (bottom - top) / 2 - gap - 3
             values = self._outline(clip, first * self.frames_per_pixel, count)
             scale = track.volume / 100 * half
-            origin = left + first
-            points = [v for x, (_low, high) in enumerate(values) for v in (origin + x, middle - min(half, high * scale))]
-            points += [v for x in range(len(values) - 1, -1, -1)
-                       for v in (origin + x, middle - max(-half, values[x][0] * scale))]
-            if len(points) >= 8:
-                canvas.create_polygon(points, fill=color, outline=color)
+            if len(values) >= 2:
+                fill(painter, band(left + first, (top + bottom) / 2, [min(half, high * scale) for _low, high in values],
+                                   [max(-half, low * scale) for low, _high in values]), color)
+        painter.setPen(QColor(CATEGORY_COLORS[track.category] if track.category else TEXT))
         for corner, edge, fade in ((left, 1, clip.fade_in), (right, -1, clip.fade_out)):
             if fade:
-                canvas.create_line(corner, bottom - gap, corner + edge * fade / self.frames_per_pixel, top + gap,
-                                   fill=CATEGORY_COLORS[track.category] if track.category else TEXT, width=max(1, self.px(1)))
+                painter.drawLine(QPointF(corner, bottom - gap), QPointF(corner + edge * fade / self.frames_per_pixel, top + gap))
 
     def _outline(self, clip: Clip, start: float, count: int) -> list[tuple[float, float]]:
         """Both channels in one shape; kept, since a drag draws the same clip again and again."""
@@ -315,109 +323,72 @@ class MixView(TimeView):
         self._outlines.clear()
 
 
-class MixPanel(ctk.CTkFrame):
+class MixPanel(QWidget):
     """Several recordings on one time axis; the originals are only read."""
 
-    def __init__(self, parent, workspace, player_factory) -> None:
-        super().__init__(parent, fg_color="transparent")
+    def __init__(self, workspace, player) -> None:
+        super().__init__()
         self.workspace = workspace
-        self._player = player_factory()
+        self._player = player
         self._saved: Mix = ()
         self._undo: list[tuple[Mix, tuple[int, int | None]]] = []
         self._redo: list[tuple[Mix, tuple[int, int | None]]] = []
         self._sources: set[wave.Source] = set()
         self._cache: Path | None = None
         self._rendered: tuple[Mix, Path] | None = None
-        self.columnconfigure(1, weight=1)
-        self.rowconfigure(0, weight=1)
-        side = ctk.CTkFrame(self, fg_color="transparent", width=250)
-        side.grid(row=0, column=0, sticky="ns", padx=(0, 8))
-        side.grid_propagate(False)
-        side.columnconfigure(0, weight=1)
-        side.rowconfigure(0, weight=1)
-        self.table = CueTable(side, on_select=self._choose, on_tag=workspace.tag)
-        self.table.grid(row=0, column=0, sticky="nsew")
-        self.table.canvas.bind("<Double-Button-1>", self._add_clicked, add="+")
-        self.add_button = button(side, text=tr("＋ 선택한 음원 추가"), accent=True, compact=True, command=self.add_selected)
-        self.cut_button = button(side, text=tr("＋ 컷 편집 중인 음원 추가"), compact=True, command=self.add_cut)
-        self.file_button = button(side, text=tr("＋ 다른 파일 추가…"), compact=True, command=self.add_files)
-        for row, control in enumerate((self.add_button, self.cut_button, self.file_button), start=1):
-            control.grid(row=row, column=0, sticky="ew", pady=(5, 0))
-        self._build_editor()
-
-    def _build_editor(self) -> None:
-        panel = ctk.CTkFrame(self, fg_color="white", corner_radius=8)
-        panel.grid(row=0, column=1, sticky="nsew")
-        panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(1, weight=1)
-        title = ctk.CTkFrame(panel, fg_color="transparent")
-        title.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 2))
-        title.columnconfigure(0, weight=1)
-        self.title_var = tk.StringVar(self)
-        label(title, textvariable=self.title_var, size=15, bold=True).grid(row=0, column=0, sticky="ew")
-        self.view = MixView(panel, on_select=self._selection_changed, on_change=self._apply)
-        self.view.grid(row=1, column=0, sticky="nsew", padx=8)
-        self._mix_buttons = []
-        for column, (text, width, command) in enumerate((
-                ("－", 30, lambda: self.view.zoom(1 / 1.6)), ("＋", 30, lambda: self.view.zoom(1.6)),
-                (tr("전체 보기"), 70, self.view.fit)), start=1):
-            control = button(title, text=text, compact=True, width=width, command=command)
-            control.grid(row=0, column=column, padx=(4, 0))
-            self._mix_buttons.append(control)
-
-        transport = ctk.CTkFrame(panel, fg_color="transparent")
-        transport.grid(row=2, column=0, sticky="ew", padx=12, pady=(4, 2))
-        self.play_button = button(transport, text=tr("▶ 재생"), accent=True, compact=True, command=self.toggle)
-        self.play_button.pack(side="left")
-        self.time_var = tk.StringVar(self, format_position(0))
-        label(transport, textvariable=self.time_var, size=14, bold=True, width=84).pack(side="left", padx=10)
-        label(transport, text=tr("트랙 볼륨 (%)"), muted=True, size=12).pack(side="left", padx=(6, 4))
-        self.volume_slider = ctk.CTkSlider(transport, from_=0, to=mixing.MAX_VOLUME, number_of_steps=mixing.MAX_VOLUME, width=130,
-                                           height=16, command=lambda value: self.volume_var.set(f"{value:.0f}"))
-        self.volume_slider.bind("<ButtonRelease-1>", self._volume_chosen, add="+")
-        self.volume_slider.pack(side="left")
-        self.volume_var = tk.StringVar(self, "100")
-        self.volume_entry = self._entry(transport, self.volume_var, self._volume_chosen, 48)
-        self.volume_entry.pack(side="left", padx=(4, 0))
-        self.redo_button = button(transport, text=tr("다시 실행"), compact=True, width=60, command=self.redo)
-        self.redo_button.pack(side="right")
-        self.undo_button = button(transport, text=tr("실행 취소"), compact=True, width=60, command=self.undo)
-        self.undo_button.pack(side="right", padx=4)
-
-        clip = ctk.CTkFrame(panel, fg_color="transparent")
-        clip.grid(row=3, column=0, sticky="ew", padx=12, pady=2)
-        self._clip_vars = {}
-        self._clip_controls = []
-        for key, text in (("offset", tr("조각 시작")), ("fade_in", tr("페이드 인 (초)")), ("fade_out", tr("페이드 아웃 (초)"))):
-            label(clip, text=text, muted=True, size=12).pack(side="left", padx=(0, 4))
-            self._clip_vars[key] = tk.StringVar(self)
-            entry = self._entry(clip, self._clip_vars[key], self._clip_typed, 76 if key == "offset" else 44)
-            entry.pack(side="left", padx=(0, 8))
-            self._clip_controls.append(entry)
-        self.delete_track_button = button(clip, text=tr("트랙 삭제"), compact=True, width=56, command=self.delete_track)
-        self.delete_track_button.pack(side="right")
-        for text, command in ((tr("조각 삭제"), self.delete), (tr("복제"), self.duplicate), (tr("나누기"), self.split)):
-            control = button(clip, text=text, compact=True, width=46, command=command)
-            control.pack(side="right", padx=(0, 4))
-            self._clip_controls.append(control)
-
-        saving = ctk.CTkFrame(panel, fg_color="transparent")
-        saving.grid(row=4, column=0, sticky="ew", padx=12, pady=(4, 10))
-        saving.columnconfigure(0, weight=1)
-        hint = label(saving, muted=True, size=12, justify="left", wraplength=420,
-                     text=tr("조각 드래그: 이동 · 양 끝 드래그: 길이 · 클릭: 재생 위치 · S: 나누기 · Ctrl+D: 복제 · Delete: 삭제 · Ctrl+휠: 확대"))
-        hint.grid(row=0, column=0, sticky="ew")
-        saving.bind("<Configure>", lambda event: hint.configure(
-            wraplength=max(160, event.width / self._get_widget_scaling() - 190)), add="+")
-        self.save_button = button(saving, text=tr("새 MP3로 저장"), accent=True, width=150, command=self.save)
-        self.save_button.grid(row=0, column=1, padx=(8, 0))
+        self.table = CueTable(on_select=self._choose, on_open=lambda path: self.add([path]), on_tag=workspace.tag)
+        self.add_button = Button(tr("＋ 선택한 음원 추가"), self.add_selected, accent=True, compact=True)
+        self.cut_button = Button(tr("＋ 컷 편집 중인 음원 추가"), self.add_cut, compact=True)
+        self.file_button = Button(tr("＋ 다른 파일 추가…"), self.add_files, compact=True)
+        side = QWidget()
+        side.setFixedWidth(250)
+        side.setLayout(column((self.table, 1), self.add_button, self.cut_button, self.file_button, spacing=5))
+        arrange(QVBoxLayout(self), row(side, (self._build_editor(), 1), spacing=8))
         self._show_title()
 
-    def _entry(self, parent, variable: tk.StringVar, command, width: int) -> ctk.CTkEntry:
-        entry = ctk.CTkEntry(parent, textvariable=variable, width=width, height=28, font=font(12))
-        entry.bind("<Return>", command)
-        entry.bind("<FocusOut>", command)
-        return entry
+    def _build_editor(self) -> Card:
+        def small(text: str, command: Callable[[], object]) -> Button:
+            return Button(text, command, compact=True, narrow=True)
+
+        self.title = LineLabel(size=15, bold=True)
+        self.view = MixView(on_change=self._apply)
+        self.view.selected_changed.connect(self._selection_changed)
+        self._mix_buttons = [Button("－", lambda: self.view.zoom(1 / 1.6), compact=True, narrow=True, width=30),
+                             Button("＋", lambda: self.view.zoom(1.6), compact=True, narrow=True, width=30), small(tr("전체 보기"), self.view.fit)]
+        lanes = QGridLayout()
+        lanes.addWidget(self.view.heads, 0, 0)
+        lanes.addWidget(self.view, 0, 1)
+        lanes.addWidget(self.view.lanes_bar, 0, 2)
+        lanes.addWidget(self.view.scrollbar, 1, 1)
+        arrange(lanes, spacing=0)
+
+        self.play_button = Button(tr("▶ 재생"), self.toggle, accent=True, compact=True, width=76)
+        self.time_label = label(format_position(0), size=14, bold=True)
+        self.time_label.setMinimumWidth(84)
+        self.volume_slider = Slider(0, mixing.MAX_VOLUME, 100, width=130)
+        self.volume_slider.moved.connect(lambda value: self.volume_entry.setText(f"{value:.0f}"))
+        self.volume_slider.settled.connect(self._volume_chosen)
+        self.volume_entry = Entry("100", width=48)
+        self.volume_entry.committed.connect(self._volume_chosen)
+        self.undo_button, self.redo_button = small(tr("실행 취소"), self.undo), small(tr("다시 실행"), self.redo)
+        self.fields = {"offset": Entry(width=78), "fade_in": Entry(width=46), "fade_out": Entry(width=46)}
+        texts = {"offset": tr("조각 시작"), "fade_in": tr("페이드 인 (초)"), "fade_out": tr("페이드 아웃 (초)")}
+        clip = []
+        for key, field in self.fields.items():
+            field.committed.connect(self._clip_typed)
+            clip += [label(texts[key], muted=True, size=12), field]
+        parts = [small(tr("나누기"), self.split), small(tr("복제"), self.duplicate), small(tr("조각 삭제"), self.delete)]
+        self._clip_controls = [*self.fields.values(), *parts]
+        self.delete_track_button = small(tr("트랙 삭제"), self.delete_track)
+        self.save_button = Button(tr("새 MP3로 저장"), self.save, accent=True, width=150)
+        hint = label(tr("조각 드래그: 이동 · 양 끝 드래그: 길이 · 클릭: 재생 위치 · S: 나누기 · Ctrl+D: 복제 · Delete: 삭제 · Ctrl+휠: 확대"),
+                     muted=True, size=12, wrap=True)
+        return Card(layout=column(
+            row((self.title, 1), *self._mix_buttons, spacing=4), (lanes, 1),
+            row(self.play_button, self.time_label, label(tr("트랙 볼륨 (%)"), muted=True, size=12), self.volume_slider,
+                self.volume_entry, 1, self.undo_button, self.redo_button),
+            row(*clip, 1, *parts, self.delete_track_button, spacing=4), row((hint, 1), self.save_button),
+            margins=(12, 8, 12, 10)))
 
     # State --------------------------------------------------------------------
 
@@ -442,7 +413,7 @@ class MixPanel(ctk.CTkFrame):
         return track.clips[index] if track is not None and index is not None and index < len(track.clips) else None
 
     def show_tracks(self) -> None:
-        self.table.show(self.workspace.rows(), tr("음원 파일이 없습니다.") if self.workspace.folder else tr("공연 음향 폴더를 선택하세요."))
+        self.table.show_rows(self.workspace.rows(), tr("음원 파일이 없습니다.") if self.workspace.folder else tr("공연 음향 폴더를 선택하세요."))
         if self.table.selected not in self.workspace.tracks:
             self.table.select(None)
 
@@ -450,17 +421,17 @@ class MixPanel(ctk.CTkFrame):
         clips = sum(len(track.clips) for track in self.mix)
         text = tr("트랙 {tracks}개 · 조각 {clips}개 · {time}", tracks=len(self.mix), clips=clips,
                   time=format_position(mixing.length(self.mix) / RATE)) if self.mix else tr("합칠 음원을 추가하세요.")
-        self.title_var.set(text + (" *" if self.has_unsaved else ""))
+        self.title.setText(text + (" *" if self.has_unsaved else ""))
 
     def _selection_changed(self) -> None:
         track, clip = self._track(), self._clip()
-        self.volume_var.set(f"{track.volume:g}" if track is not None else "100")
+        self.volume_entry.setText(f"{track.volume:g}" if track is not None else "100")
         self.volume_slider.set(track.volume if track is not None else 100)
-        for key, variable in self._clip_vars.items():
+        for key, field in self.fields.items():
             value = getattr(clip, key) / RATE if clip is not None else 0
-            variable.set("" if clip is None else format_position(value) if key == "offset" else f"{round(value, 2):g}")
+            field.setText("" if clip is None else format_position(value) if key == "offset" else f"{round(value, 2):g}")
         if not self.playing:
-            self.time_var.set(format_position(self.view.cursor / RATE))
+            self.time_label.setText(format_position(self.view.cursor / RATE))
         self.update_controls()
 
     def update_controls(self) -> None:
@@ -469,7 +440,7 @@ class MixPanel(ctk.CTkFrame):
 
         def allow(controls, condition: bool) -> None:
             for control in controls:
-                control.configure(state="normal" if condition else "disabled")
+                control.setEnabled(condition)
 
         allow([self.play_button, self.save_button, *self._mix_buttons], ready and mixing.length(self.mix) > 0)
         allow([self.volume_slider, self.volume_entry, self.delete_track_button], ready and self._track() is not None)
@@ -480,11 +451,11 @@ class MixPanel(ctk.CTkFrame):
         allow([self.add_button], free and self.table.selected is not None)
         allow([self.cut_button], free and self.workspace.cut.recording is not None)
         allow([self.file_button], free)
-        self.play_button.configure(text=tr("■ 정지") if self.playing else tr("▶ 재생"))
+        self.play_button.setText(tr("■ 정지") if self.playing else tr("▶ 재생"))
 
     def _apply(self, mix: Mix, selected: tuple[int, int | None]) -> None:
         if self.workspace.busy:
-            self.view.show(self.mix, self.view.selected)
+            self.view.show_mix(self.mix, self.view.selected)
             return
         self._undo.append((self.mix, self.view.selected))
         self._redo.clear()
@@ -494,7 +465,7 @@ class MixPanel(ctk.CTkFrame):
     def _show(self, mix: Mix, selected: tuple[int, int | None]) -> None:
         self.stop()
         index = max(0, min(selected[0], len(mix) - 1))
-        self.view.show(mix, (index, selected[1]))
+        self.view.show_mix(mix, (index, selected[1]))
         self._show_title()
         self._selection_changed()
 
@@ -529,26 +500,21 @@ class MixPanel(ctk.CTkFrame):
         self.table.select(path)
         self.update_controls()
 
-    def _add_clicked(self, event) -> None:
-        found = self.table._line_at(event)
-        if found is not None and found[0] is not None and event.x >= self.table.px(58):
-            self.add([found[0].path])
-
     def add_selected(self) -> None:
         if self.table.selected is not None:
             self.add([self.table.selected])
 
     def add_files(self) -> None:
-        chosen = filedialog.askopenfilenames(parent=self.winfo_toplevel(), title=tr("트랙으로 추가할 파일"), filetypes=[
+        chosen = pick_files(self, tr("트랙으로 추가할 파일"), [
             (tr("음원 / 영상 파일"), "*.wav *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wma *.aiff *.aif *.mp4 *.mkv *.webm *.mov"),
-            (tr("모든 파일"), "*.*")])
+            (tr("모든 파일"), "*")])
         if chosen:
-            self.add([Path(path) for path in chosen])
+            self.add(chosen)
 
     def add(self, paths: list[Path]) -> None:
         """Decode recordings and put each on a new track at the cursor."""
         if self.workspace.working:
-            self.workspace.status_var.set(tr("진행 중인 작업을 완료하거나 취소한 뒤 다시 시도하세요."))
+            self.workspace.status.setText(tr("진행 중인 작업을 완료하거나 취소한 뒤 다시 시도하세요."))
             return
         jobs = [(path.stem, self.workspace.categories.get(path, guess_category(path)), path, self._temporary()) for path in paths]
         self._load(jobs, lambda path, output, runner: wave.decode(path, output, runner, rate=RATE, channels=2))
@@ -603,40 +569,41 @@ class MixPanel(ctk.CTkFrame):
 
     # Editing ------------------------------------------------------------------
 
-    def _volume_chosen(self, _event=None) -> str | None:
+    def _volume_chosen(self) -> None:
         track = self._track()
         if track is None:
-            return None
+            return
         try:
-            volume = bounded_number(self.volume_var.get(), tr("트랙 볼륨 (%)"), 0, mixing.MAX_VOLUME)
+            volume = bounded_number(self.volume_entry.text(), tr("트랙 볼륨 (%)"), 0, mixing.MAX_VOLUME)
         except AppError as exc:
-            self.workspace.status_var.set(str(exc))
+            self.workspace.status.setText(str(exc))
             self._selection_changed()
-            return "break"
+            return
         if volume != track.volume:
             self._apply(mixing.change_track(self.mix, self.view.selected[0], volume=volume), self.view.selected)
-        return "break"
 
-    def _clip_typed(self, _event=None) -> str | None:
+    def _clip_typed(self) -> None:
         clip = self._clip()
         if clip is None:
-            return None
+            return
         try:
-            offset, fade_in, fade_out = (round(parse_position(self._clip_vars[key].get()) * RATE)
+            offset, fade_in, fade_out = (round(parse_position(self.fields[key].text()) * RATE)
                                          for key in ("offset", "fade_in", "fade_out"))
         except AppError as exc:
-            self.workspace.status_var.set(str(exc))
+            self.workspace.status.setText(str(exc))
             self._selection_changed()
-            return "break"
-        # Fields are rounded for display: a field left alone must not move the clip.
-        same = lambda typed, value, digits: abs(typed - value) <= RATE * 10 ** -digits / 2 + 1
+            return
+
+        def same(typed: int, value: int, digits: int) -> bool:
+            """Fields are rounded for display: a field left alone must not move the clip."""
+            return abs(typed - value) <= RATE * 10 ** -digits / 2 + 1
+
         changed = replace(clip, offset=clip.offset if same(offset, clip.offset, 3) else offset).faded(
             clip.fade_in if same(fade_in, clip.fade_in, 2) else fade_in, clip.fade_out if same(fade_out, clip.fade_out, 2) else fade_out)
         if changed != clip:
             self._apply(mixing.change_clip(self.mix, *self.view.selected, changed), self.view.selected)
         else:
             self._selection_changed()
-        return "break"
 
     def split(self) -> None:
         clip = self._clip()
@@ -644,7 +611,7 @@ class MixPanel(ctk.CTkFrame):
             return
         parts = mixing.split(clip, self.view.cursor)
         if len(parts) == 1:
-            self.workspace.status_var.set(tr("조각 안에서 나눌 위치를 먼저 클릭하세요."))
+            self.workspace.status.setText(tr("조각 안에서 나눌 위치를 먼저 클릭하세요."))
             return
         index, clip_index = self.view.selected
         self._apply(mixing.change_clip(self.mix, index, clip_index, *parts), (index, clip_index + 1))
@@ -666,17 +633,12 @@ class MixPanel(ctk.CTkFrame):
             index = self.view.selected[0]
             self._apply(self.mix[:index] + self.mix[index + 1:], (index, None))
 
-    def key(self, event) -> str | None:
+    def shortcut(self, key: Qt.Key, control: bool) -> Callable[[], None] | None:
         if not self.mix and not self._undo:
             return None
-        commands = {90: self.undo, 89: self.redo, 83: self.save, 68: self.duplicate} if event.state & 0x4 else {
-            32: self.toggle, 46: self.delete, 83: self.split, 36: lambda: self.view.set_cursor(0),
-            35: lambda: self.view.set_cursor(mixing.length(self.mix))}
-        command = commands.get(event.keycode)
-        if command is None:
-            return None
-        command()
-        return "break"
+        return ({Qt.Key.Key_Z: self.undo, Qt.Key.Key_Y: self.redo, Qt.Key.Key_S: self.save, Qt.Key.Key_D: self.duplicate} if control else {
+            Qt.Key.Key_Space: self.toggle, Qt.Key.Key_Delete: self.delete, Qt.Key.Key_Backspace: self.delete, Qt.Key.Key_S: self.split,
+            Qt.Key.Key_Home: lambda: self.view.set_cursor(0), Qt.Key.Key_End: lambda: self.view.set_cursor(mixing.length(self.mix))}).get(key)
 
     # Playback and saving --------------------------------------------------------
 
@@ -712,6 +674,8 @@ class MixPanel(ctk.CTkFrame):
         except AppError as exc:
             self._player.close()
             self.workspace.on_error(str(exc))
+        else:
+            self.workspace.follow_sound()
         self.update_controls()
 
     def follow_playback(self) -> None:
@@ -726,7 +690,7 @@ class MixPanel(ctk.CTkFrame):
         if finished:
             self.stop()
             return
-        self.time_var.set(format_position(position))
+        self.time_label.setText(format_position(position))
         self.view.set_playhead(round(position * RATE))
 
     def stop(self) -> None:
@@ -747,15 +711,9 @@ class MixPanel(ctk.CTkFrame):
         if self.workspace.busy or not mixing.length(self.mix):
             return
         self.stop()
-        folder = self.workspace.folder
-        chosen = filedialog.asksaveasfilename(
-            parent=self.winfo_toplevel(), title=tr("새 MP3로 저장"), initialdir=str(folder) if folder else None,
-            initialfile=tr("{name}_합본.mp3", name=self.mix[0].name), defaultextension=".mp3", filetypes=[(tr("MP3 음원"), "*.mp3")])
-        if not chosen:
+        destination = pick_mp3(self, tr("새 MP3로 저장"), (self.workspace.folder or Path.home()) / tr("{name}_합본.mp3", name=self.mix[0].name))
+        if destination is None:
             return
-        destination = Path(chosen)
-        if destination.suffix.lower() != ".mp3":
-            destination = destination.with_name(destination.name + ".mp3")
         mix, rendered, partial = self.mix, self._temporary(), destination.with_name(f".{uuid.uuid4().hex}.mp3")
 
         def work(runner) -> Path:
@@ -776,12 +734,13 @@ class MixPanel(ctk.CTkFrame):
             self._saved = mix
             self._show_title()
             self.workspace.reload()
-            self.workspace.status_var.set(tr("저장 완료 · {name}", name=path.name))
+            self.workspace.status.setText(tr("저장 완료 · {name}", name=path.name))
 
         self.workspace.start(work, done, tr("MP3로 저장하는 중…"), critical=True)
 
-    def close(self) -> None:
+    def release(self) -> None:
         self._player.close()
+        self.view.show_mix((), (0, None))  # It may be painted once more before it is deleted.
         self.view.forget()
         for source in self._sources:
             source.close()

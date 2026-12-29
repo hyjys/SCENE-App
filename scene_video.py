@@ -21,7 +21,7 @@ def video_command(source: Path, audio: Path | None, output: Path, settings: dict
     options = _options(settings)
     encoder = options["video_encoder"]
     preset = options["video_preset"]
-    cmd = [str(backend._executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "warning",
+    cmd = [str(backend._executable("ffmpeg")), "-hide_banner", "-loglevel", "warning",
            "-nostdin", "-n", "-nostats", "-progress", "pipe:1", "-i", str(source)]
     if audio:
         cmd += ["-i", str(audio)]
@@ -36,6 +36,8 @@ def video_command(source: Path, audio: Path | None, output: Path, settings: dict
         # Constant QP works on every AMF generation; VBAQ cannot be combined with it.
         cmd += ["-quality", "quality" if preset in {"slow", "slower", "veryslow"} else "balanced",
                 "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-qp_b", "20", "-vbaq", "0"]
+    elif encoder == "h264_videotoolbox":
+        cmd += ["-q:v", "70" if preset in {"slow", "slower", "veryslow"} else "60"]
     else:
         cmd += ["-preset", "veryslow" if preset in {"slower", "veryslow"} else "medium", "-global_quality", "20"]
     return cmd + ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
@@ -46,11 +48,11 @@ def _produce(number, title, runner, settings, get_sources, category) -> Path:
     name = Path(scene_output_name(number, title, category)).with_suffix(".mp4").name
     runner.check_cancelled()
     settings = _options(settings)
-    backend._executable("ffmpeg.exe")
-    folder = backend.app_dir() / "Downloads"
+    backend._executable("ffmpeg")
+    folder = backend.downloads_dir()
     work = None
     try:
-        folder.mkdir(exist_ok=True)
+        folder.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix=".gui-yt-dlp-", dir=folder))
         source, audio = get_sources(work)
         output = work / "converted.mp4"
@@ -103,7 +105,7 @@ def download_scene_video(url: str, number: str, title: str, runner: backend.Proc
     runner.check_cancelled()
     settings = _options(settings)
     backend._validate_url(url)
-    backend._executable("ffmpeg.exe")
+    backend._executable("ffmpeg")
     info = backend.fetch_formats(url, runner)
     runner.check_cancelled()
     available = [fmt for fmt in info.video_formats

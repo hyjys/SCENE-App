@@ -1,6 +1,6 @@
 """SCENE App's silent, borderless black secondary-monitor cover.
 
-Windows 10/11, Python standard library only. The keyboard callback recognizes
+Windows 10/11 only; scene_cover has the version for other systems. The keyboard callback recognizes
 only Alt+F4 over the covered monitor; all other input is passed to Windows.
 Adapted from SCENE BlackScreen's display-only behavior. No device brightness,
 projector, audio or power configuration is changed.
@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import ctypes as C
 from ctypes import wintypes as W
-from dataclasses import dataclass
-import threading
 from collections.abc import Callable
+import threading
+
+from scene_displays import Monitor, choose_secondary
+
 
 APP_NAME = "SCENE App BlackScreen"
 CLASS_NAME = "SCENE.App.BlackScreen.Window.v1"
@@ -121,19 +123,6 @@ HWND_TOPMOST = W.HWND(-1)
 ES_CONTINUOUS = 0x80000000
 
 
-@dataclass(frozen=True)
-class Monitor:
-    device: str
-    left: int
-    top: int
-    right: int
-    bottom: int
-    primary: bool
-
-    def contains(self, x: int, y: int) -> bool:
-        return self.left <= x < self.right and self.top <= y < self.bottom
-
-
 def list_monitors() -> list[Monitor]:
     monitors = []
     errors = []
@@ -153,22 +142,6 @@ def list_monitors() -> list[Monitor]:
     if not user32.EnumDisplayMonitors(None, None, collect, 0):
         raise errors[0] if errors else C.WinError(C.get_last_error())
     return monitors
-
-
-def choose_secondary(monitors: list[Monitor]) -> Monitor | None:
-    # Never use the primary monitor as a fallback, including in mirror mode.
-    secondary = [m for m in monitors if not m.primary
-                 and m.right > m.left and m.bottom > m.top]
-    return min(secondary, key=lambda m: (
-        m.device.upper() != r"\\.\DISPLAY2", m.device.upper())) if secondary else None
-
-
-def enable_dpi_awareness():
-    try:
-        set_context = _api(user32, "SetProcessDpiAwarenessContext", W.BOOL, HANDLE)
-        set_context(HANDLE(-4))  # PER_MONITOR_AWARE_V2; manifest may already set it.
-    except AttributeError:
-        _api(user32, "SetProcessDPIAware", W.BOOL)()
 
 
 class BlackScreenApp:
@@ -369,7 +342,7 @@ class BlackScreenApp:
 
 
 class BlackScreenController:
-    """Own the native overlay and its message loop without blocking Tk.
+    """Own the native overlay and its message loop without blocking the interface.
 
     ``callback(state, detail)`` runs on the worker thread; UI clients should queue
     these events. Error detail ``no_secondary_monitor`` means Windows needs an

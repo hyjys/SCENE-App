@@ -1,33 +1,35 @@
 """Two independent local/web panels, show controls, and application settings."""
+
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 from pathlib import Path
-import queue
 import re
 import threading
-import tkinter as tk
-from tkinter import filedialog
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 import webbrowser
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QStackedWidget, QVBoxLayout, QWidget
 
 from backend import AppError
 from i18n import tr
-from scene_audio import StageAudioFrame
-from scene_script import ScriptViewerFrame
+from scene_cue_panel import StageAudioFrame
+from scene_platform import MACOS, WINDOWS
 from scene_projector import ProjectorController
-from scene_settings import DEFAULTS, ENCODERS, LABELS, PRESETS, settings_path
-from scene_web import WEBVIEW2_DOWNLOAD_URL, create_browser
-from ui_theme import VERSION, font, button, label, BACKGROUND
+from scene_script import ScriptViewerFrame
+from scene_settings import DEFAULTS, LABELS, OFFERED_ENCODERS, PRESETS, settings_path
+from scene_tasks import Mailbox, Scheduler
+from scene_web import EMBEDDED, WEBVIEW2_DOWNLOAD_URL, create_browser
+from ui_theme import VERSION, Button, Card, CheckBox, Entry, Rows, Segments, arrange, column, font, label, pick_file, pick_folder, row
 
 
 LOCAL, WEB = "로컬", "웹 / Google"
 
 
-def web_url(value):
+def web_url(value: str) -> str:
     value = value.strip()
     try:
         parsed = urlsplit(value)
@@ -39,335 +41,312 @@ def web_url(value):
     return value
 
 
-class WebPanel(ctk.CTkFrame):
-    def __init__(self, parent, url, on_error, on_import=None):
-        super().__init__(parent, fg_color="white")
-        self.on_error, self.on_import = on_error, on_import
-        self.url = tk.StringVar(self, url)
+class WebPanel(QWidget):
+    """An address and, where the system has one, its web view."""
+
+    def __init__(self, url: str, on_error: Callable[[str], None], on_import: Callable[[str], None] | None = None) -> None:
+        super().__init__()
+        self.on_error = on_error
         self.browser = None
         self._closed = False
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
-        ctk.CTkEntry(self, textvariable=self.url, font=font(), height=32).grid(row=0, column=0, sticky="ew", padx=8, pady=8)
-        button(self, text=tr("열기"), width=60, command=self.load).grid(row=0, column=1, padx=(0,8))
-        bar = ctk.CTkFrame(self, fg_color="transparent")
-        bar.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8)
-        button(bar, text=tr("브라우저에서 열기"), width=135, command=self.external).pack(side="left", padx=(0,5))
-        self.runtime_button = button(bar, text=tr("WebView2 설치"), width=115,
-                                     command=lambda: webbrowser.open(WEBVIEW2_DOWNLOAD_URL))
-        if on_import:
-            button(bar, text=tr("Google 대본 가져오기"), width=150, command=lambda: on_import(self.url.get())).pack(side="left")
-        self.host = ctk.CTkFrame(self, fg_color="white")
-        self.host.grid(row=2, column=0, columnspan=2, sticky="nsew", padx=8, pady=8)
-        self.placeholder = label(self.host, text=tr("주소를 입력하고 열기를 누르세요.\nMicrosoft Edge WebView2"), wraplength=380, muted=True)
-        self.placeholder.pack(padx=12, pady=24)
+        self.url = Entry(url, height=32, size=13)
+        self.url.returnPressed.connect(self.load)
+        self.open_button = Button(tr("열기"), self.load, compact=True, width=60)
+        self.open_button.setVisible(EMBEDDED)
+        self.runtime_button = Button(tr("WebView2 설치"), lambda: webbrowser.open(WEBVIEW2_DOWNLOAD_URL), compact=True)
+        self.runtime_button.hide()
+        tools = [Button(tr("브라우저에서 열기"), self.external, compact=True), self.runtime_button]
+        if on_import is not None:
+            tools.append(Button(tr("Google 대본 가져오기"), lambda: on_import(self.url.text()), compact=True))
+        self.placeholder = label(tr("주소를 입력하고 열기를 누르세요.") if EMBEDDED else
+                                 tr("이 시스템에서는 웹 화면을 앱 안에 표시하지 않습니다. ‘브라우저에서 열기’를 사용하세요."), muted=True, wrap=True)
+        self.host = QWidget()
+        arrange(QVBoxLayout(self.host), self.placeholder)
+        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        arrange(QVBoxLayout(self), row((self.url, 1), self.open_button), row(*tools, 1), (self.host, 1), margins=(12, 4, 12, 12), spacing=8)
 
-    def load(self):
+    def load(self) -> None:
         if self._closed:
             return
         try:
-            url = web_url(self.url.get())
+            url = web_url(self.url.text())
             if self.browser is None:
                 self.browser = create_browser(self.host)
-                self.browser.pack(fill="both", expand=True)
+                self.host.layout().addWidget(self.browser.widget, 1)
             self.browser.navigate(url)
-            self.placeholder.pack_forget()
-            self.runtime_button.pack_forget()
-        except Exception as exc:
-            if self.browser is None:
-                self.runtime_button.pack(side="left", padx=5)
+            self.placeholder.hide()
+            self.runtime_button.hide()
+        except Exception as exc:  # Whatever the system's web engine reports.
+            self.runtime_button.setVisible(WINDOWS and self.browser is None)
             self.on_error(str(exc))
 
-    def external(self):
+    def external(self) -> None:
         try:
-            webbrowser.open(web_url(self.url.get()))
-        except Exception as exc:
+            webbrowser.open(web_url(self.url.text()))
+        except AppError as exc:
             self.on_error(str(exc))
 
-    def close(self):
-        if self._closed:
-            return
+    def suspend(self) -> None:
+        """Dispose hidden web media; retain the entered URL and shared profile."""
+        if self.browser is not None:
+            self.browser.dispose()
+            self.browser = None
+        self.placeholder.show()
+
+    def close_page(self) -> None:
         self._closed = True
         self.suspend()
 
-    def suspend(self):
-        """Dispose hidden web media; retain the entered URL and shared profile."""
-        if self.browser is not None:
-            self.browser.destroy()
-            self.browser = None
-        self.placeholder.pack(padx=12, pady=24)
 
-    def destroy(self):
-        self.close()
-        super().destroy()
+class _Side(Card):
+    """One half of the stage: a title, the local/web choice and the chosen panel."""
+
+    def __init__(self, title: str, local: QWidget, web: WebPanel) -> None:
+        super().__init__()
+        self.local, self.web = local, web
+        self.switch = Segments(((LOCAL, tr(LOCAL)), (WEB, tr(WEB))), size=12)
+        self.switch.chosen.connect(self.show_source)
+        self._stack = QStackedWidget()
+        self._stack.addWidget(local)
+        self._stack.addWidget(web)
+        self.setLayout(column(row(label(title, size=17, bold=True), 1, self.switch, margins=(12, 0, 12, 0)), (self._stack, 1),
+                              margins=(0, 8, 0, 0), spacing=4))
+
+    @property
+    def source(self) -> str:
+        return LOCAL if self._stack.currentWidget() is self.local else WEB
+
+    def show_source(self, source: str) -> None:
+        if source == LOCAL:
+            self.web.suspend()
+        self._stack.setCurrentWidget(self.local if source == LOCAL else self.web)
+        self.switch.set(source)
 
 
-class StageWorkspace(ctk.CTkFrame):
-    def __init__(self, parent, settings, *, on_error, blackscreen_on, blackscreen_off):
-        super().__init__(parent, fg_color=BACKGROUND, corner_radius=0)
-        self.settings = {}
+class StageWorkspace(QWidget):
+    def __init__(self, settings: dict, *, on_error: Callable[[str], None], blackscreen_on: Callable[[], None],
+                 blackscreen_off: Callable[[], None]) -> None:
+        super().__init__(objectName="page")
+        self.settings: dict = {}
         self.on_error = on_error
-        self._events = queue.Queue()
+        self._mail = Mailbox(self._imported)
         self._closed = False
-        self.columnconfigure((0, 1), weight=1, uniform="stage")
-        self.rowconfigure(0, weight=1)
-        self.left, self.right = self._side(0, tr("음향 제어반")), self._side(1, tr("대본 뷰어"))
-        self.projector_status = tk.StringVar(self, tr("프로젝터 · 대기"))
-        self.blackscreen_status_var = tk.StringVar(self, tr("블랙스크린 OFF"))
-        self.projector = ProjectorController(self, self.projector_status.set)
-        self.audio = StageAudioFrame(self.left[1], settings, on_video=self.play_video, on_error=on_error)
-        self.audio.on_video_action = self.video_action
-        self.audio.video_status = self.projector.status_snapshot
-        self.script = ScriptViewerFrame(self.right[1], on_cue=self.execute_cue, on_error=on_error)
-        self.audio.script_path = self._word_script
-        self.web_audio = WebPanel(self.left[1], settings["audio_url"], on_error)
-        self.web_script = WebPanel(self.right[1], settings["script_url"], on_error, self.import_google_script)
-        for side, local, web in ((self.left, self.audio, self.web_audio), (self.right, self.script, self.web_script)):
-            local.grid(row=0, column=0, sticky="nsew")
-            web.grid(row=0, column=0, sticky="nsew")
-            side[0].configure(command=lambda value, s=side, l=local, w=web: self._show(s, l, w, LOCAL if value == tr(LOCAL) else WEB))
-        panel = ctk.CTkFrame(self, fg_color="white")
-        self.blackscreen_panel = panel
-        panel.grid(row=1, column=1, sticky="ew", padx=(5,12), pady=(4,12))
-        panel.columnconfigure(0, weight=1)
-        label(panel, text=tr("프로젝터"), size=14, bold=True).grid(row=0, column=0, sticky="w", padx=10, pady=(8,2))
-        controls = ctk.CTkFrame(panel, fg_color="transparent")
-        controls.grid(row=1, column=0, sticky="ew", padx=8)
-        for index, (text, cmd) in enumerate(((tr("암전 ON"), lambda: self._blackout(blackscreen_on)), (tr("암전 OFF"), blackscreen_off),
-                          (tr("영상 열기"), self.choose_video), ("Ⅱ", self.projector.pause),
-                          ("▶", self._resume_video), ("■", self.projector.stop))):
-            control = button(controls, text=text, width=54 if len(text)<2 else 78, command=cmd)
-            control.pack(side="left", padx=2, pady=3)
-            if index == 0:
-                self.blackscreen_on_button = control
-            elif index == 1:
-                self.blackscreen_off_button = control
-        self.blackscreen_status_label = label(panel, textvariable=self.blackscreen_status_var, muted=True, wraplength=500)
-        self.blackscreen_status_label.grid(row=2, column=0, sticky="ew", padx=10)
-        label(panel, textvariable=self.projector_status, muted=True, wraplength=500).grid(row=3, column=0, sticky="ew", padx=10, pady=(2,8))
         self._blackscreen_off = blackscreen_off
+        self._scheduler = Scheduler(self)
+        self.projector_status = label(tr("프로젝터 · 대기"), muted=True, wrap=True)
+        self.projector = ProjectorController(self._scheduler, self.projector_status.setText)
+        self.audio = StageAudioFrame(settings, on_error=on_error)
+        self.audio.deck.on_video, self.audio.deck.on_video_action = self.play_video, self.video_action
+        self.audio.video_status = self.projector.status_snapshot
+        self.audio.script_path = self._word_script
+        self.script = ScriptViewerFrame(self.execute_cue, on_error)
+        self.web_audio = WebPanel(settings["audio_url"], on_error)
+        self.web_script = WebPanel(settings["script_url"], on_error, self.import_google_script)
+        self.left = _Side(tr("음향 제어반"), self.audio, self.web_audio)
+        self.right = _Side(tr("대본 뷰어"), self.script, self.web_script)
+        arrange(QVBoxLayout(self), (row((self.left, 1), (column((self.right, 1), self._build_projector(blackscreen_on)), 1), spacing=8), 1),
+                margins=(8, 8, 8, 8))
         self.update_settings(settings)
-        self._timer = self.after(80, self._poll)
 
-    def _side(self, column, title):
-        frame = ctk.CTkFrame(self, fg_color="white")
-        frame.grid(row=0, column=column, rowspan=2 if column==0 else 1, sticky="nsew", padx=(12,5) if column==0 else (5,12), pady=(8,12) if column==0 else (8,4))
-        frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(1, weight=1)
-        header = ctk.CTkFrame(frame, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=10, pady=8)
-        label(header, text=title, size=17, bold=True).pack(side="left")
-        switch = ctk.CTkSegmentedButton(header, values=[tr(LOCAL), tr(WEB)], font=font(12))
-        switch.pack(side="right")
-        host = ctk.CTkFrame(frame, fg_color="white", corner_radius=0)
-        host.grid(row=1, column=0, sticky="nsew")
-        host.columnconfigure(0, weight=1)
-        host.rowconfigure(0, weight=1)
-        return switch, host
+    def _build_projector(self, blackscreen_on: Callable[[], None]) -> Card:
+        self.blackscreen_on_button = Button(tr("암전 ON"), lambda: self._blackout(blackscreen_on), width=78)
+        self.blackscreen_off_button = Button(tr("암전 OFF"), self._blackscreen_off, width=78)
+        controls = [self.blackscreen_on_button, self.blackscreen_off_button, Button(tr("영상 열기"), self.choose_video, width=78),
+                    Button("‖", self.projector.pause, width=38, narrow=True), Button("▶", self._resume_video, width=38, narrow=True),
+                    Button("■", self.projector.stop, width=38, narrow=True)]
+        self.blackscreen_status = label(tr("블랙스크린 OFF"), muted=True, wrap=True)
+        self.projector_panel = Card(layout=column(label(tr("프로젝터"), size=14, bold=True), row(*controls, 1, spacing=4),
+                                                  self.blackscreen_status, self.projector_status, margins=(12, 8, 12, 8), spacing=4))
+        return self.projector_panel
 
-    @staticmethod
-    def _show(side, local, web, value):
-        if value == LOCAL:
-            web.suspend()
-            web.grid_remove()
-            local.grid()
-        else:
-            local.grid_remove()
-            web.grid()
-        side[0].set(tr(value))
-
-    def update_settings(self, settings):
+    def update_settings(self, settings: dict) -> None:
         """Apply what changed: saving a volume must not close an open web page."""
         previous, self.settings = self.settings, settings
         self.audio.update_settings(settings)
-        self.script.update_settings(settings)
-        for name, side, local, web in (("audio", self.left, self.audio, self.web_audio),
-                                       ("script", self.right, self.script, self.web_script)):
+        for name, side in (("audio", self.left), ("script", self.right)):
             url, source = settings[name + "_url"], settings[name + "_source"]
             if previous.get(name + "_url") != url:
-                web.url.set(url)
+                side.web.url.setText(url)
             if previous.get(name + "_source") != source:
-                self._show(side, local, web, LOCAL if source == "local" else WEB)
+                side.show_source(LOCAL if source == "local" else WEB)
 
-    def execute_cue(self, action, target="", value=None):
-        if value is None:
-            self.audio.execute_cue(action, target)
-        else:
-            self.audio.execute_cue(action, target, value)
+    def execute_cue(self, action: str, target: str = "", value: float | None = None) -> None:
+        self.audio.deck.execute(action, target, value)
 
-    def _word_script(self):
+    def _word_script(self) -> Path | None:
         document = self.script.document
         return document.path if document is not None and document.path.suffix.lower() == ".docx" else None
 
-    def _blackout(self, callback):
+    # Projector ------------------------------------------------------------------------
+
+    def _blackout(self, turn_on: Callable[[], None]) -> None:
         self.projector.stop()
-        callback()
+        turn_on()
 
-    def choose_video(self):
-        path = filedialog.askopenfilename(parent=self, title=tr("프로젝터에 표시할 영상"), filetypes=[(tr("영상"), "*.mp4 *.m4v *.mkv *.mov *.webm *.avi *.wmv"), (tr("모든 파일"), "*.*")])
-        if path:
-            try:
-                self.play_video(path)
-            except Exception as exc:
-                self.on_error(str(exc))
+    def _try(self, work: Callable, *values) -> None:
+        try:
+            work(*values)
+        except (AppError, OSError) as exc:
+            self.on_error(str(exc))
 
-    def play_video(self, path):
+    def choose_video(self) -> None:
+        path = pick_file(self, tr("프로젝터에 표시할 영상"), [(tr("영상"), "*.mp4 *.m4v *.mkv *.mov *.webm *.avi *.wmv"), (tr("모든 파일"), "*")])
+        if path is not None:
+            self._try(self.play_video, path)
+
+    def play_video(self, path: Path) -> None:
         self._blackscreen_off()
         self.projector.play(path)
-        self.projector.set_volume(self.audio.track_settings(Path(path)).default_volume)
+        self.projector.set_volume(self.audio.deck.settings(path).default_volume)
 
-    def _resume_video(self):
+    def _resume_video(self) -> None:
         if self.projector.running and self.projector.path:
-            try:
-                self.video_action("play", self.projector.path)
-            except Exception as exc:
-                self.on_error(str(exc))
+            self._try(self.video_action, "play", self.projector.path)
 
-    def video_action(self, action, path, value=None):
+    def video_action(self, action: str, path: Path, value: float | None = None) -> None:
         if action == "stop":
             self.projector.stop()
         elif action == "pause":
             self.projector.pause()
         elif action == "play":
-            if getattr(self.projector, "held_black", False):
-                self.projector.set_volume(self.audio.track_settings(Path(path)).default_volume)
+            if self.projector.held_black:
+                self.projector.set_volume(self.audio.deck.settings(path).default_volume)
             self.projector.resume()
         elif action in {"fade_in", "fade_out"}:
-            if not self.projector.running or self.projector.path != Path(path):
+            if not self.projector.running or self.projector.path != path:
                 self.play_video(path)
-            cfg = self.audio.track_settings(Path(path))
-            prefix = action
+            settings = self.audio.deck.settings(path)
             if action == "fade_in":
                 self.projector.resume()
-            self.projector.fade(getattr(cfg,prefix+"_seconds"), getattr(cfg,prefix+"_from"), getattr(cfg,prefix+"_to"))
+            self.projector.fade(*(getattr(settings, f"{action}_{part}") for part in ("seconds", "from", "to")))
         elif action == "volume":
             self.projector.set_volume(value)
         elif action == "seek":
             self.projector.seek(value)
 
-    def import_google_script(self, value):
+    # Google Docs --------------------------------------------------------------------------
+
+    def import_google_script(self, value: str) -> None:
         try:
-            url = web_url(value)
-            parsed = urlsplit(url)
+            parsed = urlsplit(web_url(value))
             match = re.match(r"/document/d/([A-Za-z0-9_-]+)(?:/|$)", parsed.path)
             if parsed.hostname != "docs.google.com" or not match:
                 raise AppError(tr("Google Docs의 /document/d/… 공유 링크를 입력하세요."))
-            document_id = match[1]
         except AppError as exc:
             self.on_error(str(exc))
             return
-        self.projector_status.set(tr("Google 대본을 가져오고 있습니다…"))
-        def worker():
+        document_id = match[1]
+        self.projector_status.setText(tr("Google 대본을 가져오고 있습니다…"))
+
+        def work() -> None:
             try:
-                req = Request(f"https://docs.google.com/document/d/{document_id}/export?format=txt", headers={"User-Agent":f"SCENE-App/{VERSION}"})
-                with urlopen(req, timeout=20) as response:
-                    data = response.read(10*1024*1024+1)
-                    if len(data)>10*1024*1024 or "text/html" in response.headers.get("Content-Type", ""):
+                request = Request(f"https://docs.google.com/document/d/{document_id}/export?format=txt",
+                                  headers={"User-Agent": f"SCENE-App/{VERSION}"})
+                limit = 10 * 1024 * 1024
+                with urlopen(request, timeout=20) as response:
+                    data = response.read(limit + 1)
+                    if len(data) > limit or "text/html" in response.headers.get("Content-Type", ""):
                         raise AppError(tr("대본을 가져올 수 없습니다. 링크 공유 권한을 확인하세요."))
                 folder = settings_path().parent / "Google 대본"
                 folder.mkdir(parents=True, exist_ok=True)
-                destination = folder / (hashlib.sha256(document_id.encode()).hexdigest()[:16]+".txt")
+                destination = folder / (hashlib.sha256(document_id.encode()).hexdigest()[:16] + ".txt")
                 temporary = destination.with_suffix(".tmp")
                 temporary.write_bytes(data)
                 temporary.replace(destination)
-                self._events.put(("script", destination))
+                self._mail.post(destination, "")
             except Exception as exc:
-                self._events.put(("error", str(exc)))
-        threading.Thread(target=worker, daemon=True).start()
+                self._mail.post(None, str(exc))
 
-    def _poll(self):
-        if self._closed:
-            return
-        try:
-            while True:
-                event, value = self._events.get_nowait()
-                if event == "script":
-                    self.script.open_file(value)
-                    self._show(self.right, self.script, self.web_script, LOCAL)
-                    self.projector_status.set(tr("Google 대본 가져오기 완료 · 로컬 큐를 설정하세요."))
-                else:
-                    self.projector_status.set(tr("Google 대본 가져오기 실패"))
-                    self.on_error(value)
-        except queue.Empty:
-            pass
-        self._timer = self.after(80, self._poll)
+        threading.Thread(target=work, name="scene-google-script", daemon=True).start()
 
-    def close(self):
-        if self._closed:
-            return
-        self._closed = True
-        self.after_cancel(self._timer)
-        self.audio.close()
-        self.script.close()
-        self.web_audio.close()
-        self.web_script.close()
-        self.projector.close()
+    def _imported(self, script: Path | None, error: str) -> None:
+        if script is not None:
+            self.script.open_file(script)
+            self.right.show_source(LOCAL)
+            self.projector_status.setText(tr("Google 대본 가져오기 완료 · 로컬 큐를 설정하세요."))
+        else:
+            self.projector_status.setText(tr("Google 대본 가져오기 실패"))
+            self.on_error(error)
 
-    def leave(self):
+    # Lifetime -------------------------------------------------------------------------------
+
+    def enter(self) -> None:
+        """Pick up tags, cuts and conversions made outside stage mode."""
+        self.audio.reload()
+
+    def leave(self) -> None:
         """Silence every output and free the show's files for the other modes."""
-        self.audio.stop_all()
+        self.audio.deck.stop_all()
         self.projector.stop()
-        self.audio.release_files()
+        self.audio.deck.release_files()
         self.web_audio.suspend()
         self.web_script.suspend()
 
-    def enter(self):
-        """Pick up tags, cuts and conversions made outside stage mode."""
-        self.audio._reload()
+    def close_workspace(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._mail.close()
+        self.audio.close_deck()
+        self.script.close_document()
+        self.web_audio.close_page()
+        self.web_script.close_page()
+        self.projector.close()
 
-    def destroy(self):
-        self.close()
-        super().destroy()
 
-
-class SettingsDialog(ctk.CTkToplevel):
-    def __init__(self, parent, settings, on_save):
+class SettingsDialog(QDialog):
+    def __init__(self, parent: QWidget, settings: dict, on_save: Callable[[dict], None]) -> None:
         super().__init__(parent)
-        self.title(tr("SCENE · 전역 앱 설정"))
-        self.geometry("670x750")
-        self.minsize(550, 450)
-        self.transient(parent)
-        self.vars = {}
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-        content = ctk.CTkScrollableFrame(self, fg_color=BACKGROUND)
-        content.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
-        content.columnconfigure(1, weight=1)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(tr("SCENE · 전역 앱 설정"))
+        self.setMinimumSize(550, 450)
+        self.resize(670, min(720, parent.screen().availableGeometry().height() - 60))
+        self.settings, self.on_save = settings, on_save
         choices = {"audio_source": ("local", "web"), "script_source": ("local", "web"),
-                   "video_encoder": ENCODERS, "video_preset": PRESETS}
-        for row, (key, title) in enumerate(LABELS.items()):
-            label(content, text=tr(title)).grid(row=row, column=0, sticky="w", padx=8, pady=6)
-            value = tk.StringVar(self, str(settings.get(key, DEFAULTS[key])))
-            self.vars[key] = value
+                   "video_encoder": OFFERED_ENCODERS, "video_preset": PRESETS}
+        self.fields: dict[str, Entry | QComboBox] = {}
+        form = QGridLayout()
+        for index, (key, title) in enumerate(LABELS.items()):
+            value = settings.get(key, DEFAULTS[key])
             if key in choices:
-                widget = ctk.CTkOptionMenu(content, variable=value, values=list(choices[key]), font=font())
+                field = QComboBox()
+                field.setFont(font())
+                field.setFixedHeight(32)
+                field.addItems(choices[key])
+                field.setCurrentText(value)
             else:
-                widget = ctk.CTkEntry(content, textvariable=value, font=font())
-            widget.grid(row=row, column=1, sticky="ew", padx=8, pady=6)
+                field = Entry(value if isinstance(value, str) else f"{value:g}", height=32, size=13)
+            self.fields[key] = field
+            form.addWidget(label(tr(title)), index, 0)
+            form.addWidget(field, index, 1)
             if key == "audio_folder":
-                button(content, text=tr("폴더 선택"), compact=True, command=self._browse_folder).grid(row=row, column=2, padx=(0, 8))
-        self.updates = tk.BooleanVar(self, settings["check_updates"])
-        ctk.CTkCheckBox(content, text=tr("준비 모드 시작 시 업데이트 자동 확인"), variable=self.updates, font=font()).grid(row=len(LABELS), column=0, columnspan=3, padx=8, pady=10,sticky="w")
-        self.skip_silence = tk.BooleanVar(self, settings.get("skip_silence", DEFAULTS["skip_silence"]))
-        ctk.CTkCheckBox(content, text=tr("무대 재생 시 음원 앞뒤 무음 건너뛰기 (원본 유지)"), variable=self.skip_silence, font=font()).grid(row=len(LABELS)+1, column=0, columnspan=3, padx=8, pady=10, sticky="w")
-        label(content,text=tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nAMF(AMD): quality(느린 프리셋)·balanced / NVENC: p7·p4 / QSV: veryslow·medium\nGPU 인코딩에는 지원 장치와 드라이버가 필요합니다."), muted=True,wraplength=580).grid(row=len(LABELS)+2,column=0,columnspan=3,sticky="ew",padx=8,pady=6)
-        self.error = tk.StringVar(self)
-        label(content,textvariable=self.error,wraplength=580).grid(row=len(LABELS)+3,column=0,columnspan=3,sticky="ew",padx=8)
-        def save():
-            values = {key: value.get() for key,value in self.vars.items()}
-            values["check_updates"] = self.updates.get()
-            values["skip_silence"] = self.skip_silence.get()
-            try:
-                folder = values["audio_folder"] = values["audio_folder"].strip()
-                if folder and folder != settings.get("audio_folder") and not Path(folder).is_dir():
-                    raise ValueError(tr("기본 음향 폴더를 찾을 수 없습니다: {folder}", folder=folder))
-                on_save(values)
-                self.destroy()
-            except (ValueError, OSError) as exc:
-                self.error.set(str(exc))
-        button(self,text=tr("설정 저장"),accent=True,command=save).grid(row=1,column=0,sticky="e",padx=18,pady=(0,12))
+                form.addWidget(Button(tr("폴더 선택"), self._browse_folder, compact=True), index, 2)
+        arrange(form, margins=(6, 6, 6, 6), spacing=9)
+        form.setColumnStretch(1, 1)
+        self.updates = CheckBox(tr("준비 모드 시작 시 업데이트 자동 확인"), settings["check_updates"])
+        self.skip_silence = CheckBox(tr("무대 재생 시 음원 앞뒤 무음 건너뛰기 (원본 유지)"), settings.get("skip_silence", DEFAULTS["skip_silence"]))
+        encoders = (tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nVideoToolbox: Mac의 하드웨어 인코더로 빠르게 변환합니다.") if MACOS else
+                    tr("libx264: CRF 20 · 기본 veryslow / MP3 VBR 2\nAMF(AMD): quality(느린 프리셋)·balanced / NVENC: p7·p4 / QSV: veryslow·medium\nGPU 인코딩에는 지원 장치와 드라이버가 필요합니다."))
+        self.message = label(wrap=True)
+        content = Rows(spacing=10)
+        arrange(content.rows, form, self.updates, self.skip_silence, label(encoders, muted=True, wrap=True), self.message, margins=(8, 8, 8, 8), spacing=10)
+        arrange(QVBoxLayout(self), (content, 1), row(1, Button(tr("설정 저장"), self.save, accent=True)), margins=(12, 12, 12, 12), spacing=10)
 
-    def _browse_folder(self):
-        folder = filedialog.askdirectory(parent=self, title=tr("기본 음향 폴더"), initialdir=self.vars["audio_folder"].get() or None)
-        if folder:
-            self.vars["audio_folder"].set(folder)
+    def _browse_folder(self) -> None:
+        folder = pick_folder(self, tr("기본 음향 폴더"), self.fields["audio_folder"].text())
+        if folder is not None:
+            self.fields["audio_folder"].setText(str(folder))
+
+    def save(self) -> None:
+        values = {key: field.currentText() if isinstance(field, QComboBox) else field.text() for key, field in self.fields.items()}
+        values["check_updates"] = self.updates.isChecked()
+        values["skip_silence"] = self.skip_silence.isChecked()
+        try:
+            folder = values["audio_folder"] = values["audio_folder"].strip()
+            if folder and folder != self.settings.get("audio_folder") and not Path(folder).is_dir():
+                raise ValueError(tr("기본 음향 폴더를 찾을 수 없습니다: {folder}", folder=folder))
+            self.on_save(values)
+        except (ValueError, OSError) as exc:
+            self.message.setText(str(exc))
+            return
+        self.close()

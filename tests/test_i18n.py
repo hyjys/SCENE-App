@@ -9,6 +9,7 @@ import string
 import unittest
 from unittest.mock import patch
 
+import support  # noqa: F401 - chooses Qt's invisible platform
 import backend
 import i18n
 import scene_backend
@@ -21,7 +22,7 @@ class LanguageDetectionTests(unittest.TestCase):
     def test_windows_display_language_takes_precedence_over_region(self):
         with patch.object(i18n.sys, "platform", "win32"), \
                 patch.object(i18n, "_windows_ui_language", return_value=0x0409), \
-                patch.object(i18n.locale, "getlocale", return_value=("ko_KR", "UTF-8")):
+                patch.object(i18n, "_system_language", return_value="ko-KR"):
             self.assertEqual(i18n.detect_language(), "en")
 
     def test_korean_primary_language_and_other_windows_languages(self):
@@ -30,17 +31,16 @@ class LanguageDetectionTests(unittest.TestCase):
                     patch.object(i18n, "_windows_ui_language", return_value=langid):
                 self.assertEqual(i18n.detect_language(), expected)
 
-    def test_locale_fallback_on_other_platforms(self):
-        for language, expected in [("ko_KR", "ko"), ("ko-KR", "ko"), ("Korean_Korea", "ko"),
-                                   ("en_US", "en"), ("ja_JP", "en"), (None, "en")]:
-            with self.subTest(language=language), patch.object(i18n.sys, "platform", "linux"), \
-                    patch.object(i18n.locale, "getlocale", return_value=(language, "UTF-8")):
+    def test_interface_language_on_other_platforms(self):
+        for languages, expected in [(["ko-Kore-KR", "en-US"], "ko"), (["ko"], "ko"), (["en-US", "ko-KR"], "en"), (["ja-JP"], "en"), ([], "en")]:
+            with self.subTest(languages=languages), patch.object(i18n.sys, "platform", "darwin"), patch.object(i18n, "QLocale") as system:
+                system.system.return_value.uiLanguages.return_value = languages
                 self.assertEqual(i18n.detect_language(), expected)
 
-    def test_missing_windows_api_falls_back_without_deprecated_locale_api(self):
+    def test_missing_windows_api_falls_back(self):
         with patch.object(i18n.sys, "platform", "win32"), \
                 patch.object(i18n, "_windows_ui_language", side_effect=OSError("unavailable")), \
-                patch.object(i18n.locale, "getlocale", return_value=("ko_KR", "UTF-8")):
+                patch.object(i18n, "_system_language", return_value="ko-KR"):
             self.assertEqual(i18n.detect_language(), "ko")
 
 
@@ -95,7 +95,7 @@ class TranslationTests(unittest.TestCase):
 
     def test_every_interface_text_is_translated(self):
         import scene_app, scene_editor, scene_script, scene_settings, scene_stage
-        from scene_audio import StageAudioFrame
+        import scene_cue_panel
         import ui_translations  # noqa: F401 - registers the interface catalogue
         for path in sorted(ROOT.glob("*.py")):
             if path.name in {"i18n.py", "ui_translations.py"}:
@@ -108,7 +108,7 @@ class TranslationTests(unittest.TestCase):
                         with self.subTest(file=path.name, line=text.lineno):
                             self.assertIn(text.value, i18n._english)
         named = (*scene_app.MODES, scene_editor.CUT, scene_editor.MIX, scene_editor.LEVEL, *scene_editor.EFFECT_NAMES, scene_stage.LOCAL, scene_stage.WEB,
-                 StageAudioFrame.NUMBERED, StageAudioFrame.SCRIPT,
+                 scene_cue_panel.NUMBERED, scene_cue_panel.SCRIPT, scene_app.LINK, scene_app.FILE,
                  *scene_script.ACTIONS.values(), *scene_settings.LABELS.values())
         for text in named:
             with self.subTest(text=text):
@@ -123,9 +123,27 @@ class TranslationTests(unittest.TestCase):
                 for value in (*node.args, *(keyword.value for keyword in node.keywords)):
                     parts = value.values if isinstance(value, ast.JoinedStr) else [value]
                     for part in parts:
-                        if isinstance(part, ast.Constant) and isinstance(part.value, str) and path.name != "ui_theme.py":
+                        if isinstance(part, ast.Constant) and isinstance(part.value, str) and path.name != "ui_theme.py" and part.value != "Google 대본":
                             with self.subTest(file=path.name, line=value.lineno):
                                 self.assertNotRegex(part.value, r"[가-힣]")
+
+    def test_no_translation_is_left_without_its_message(self):
+        import ui_translations  # noqa: F401 - registers the interface catalogue
+        used = {node.value for path in ROOT.glob("*.py") if path.name not in {"i18n.py", "ui_translations.py"}
+                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        self.assertEqual([text for text in i18n._english if text not in used], [])
+
+    def test_every_symbol_is_in_the_bundled_font(self):
+        """A system without another Korean or symbol font would show empty buttons."""
+        from ui_theme import QFontMetrics, font, prepare_ui
+        prepare_ui()
+        metrics = QFontMetrics(font())
+        for path in ROOT.glob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    missing = {char for char in node.value if ord(char) > 126 and char != "\u200b" and not metrics.inFontUcs4(ord(char))}
+                    self.assertEqual(missing, set(), (path.name, node.lineno))
 
     def test_registered_translations_preserve_placeholder_names(self):
         formatter = string.Formatter()

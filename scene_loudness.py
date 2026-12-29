@@ -147,7 +147,7 @@ def _shape(raw: Path) -> tuple[tuple[float, ...], float]:
 
 
 def _run_meter(path: Path, raw: Path, runner: ProcessRunner, *looping: str) -> tuple[float, float]:
-    lines = runner.run([str(backend._executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "info", "-nostats",
+    lines = runner.run([str(backend._executable("ffmpeg")), "-hide_banner", "-loglevel", "info", "-nostats",
                         "-nostdin", "-y", *looping, "-i", str(path), "-filter_complex",
                         "[0:a:0]ebur128=peak=sample:framelog=quiet[measured]", "-map", "[measured]",
                         "-ac", "1", "-ar", str(_THUMB_RATE), "-f", "s16le", str(raw)])

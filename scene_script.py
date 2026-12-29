@@ -1,47 +1,28 @@
 """Local stage scripts, persistent visual notes and explicit audio cue triggers.
 
-The PDF widget follows CTkPDFViewer's CustomTkinter + PyMuPDF approach and public
-name. This maintained adaptation renders a single page at a time on the Tk
-thread, preserves page aspect ratios, and adds rectangle annotations. Upstream:
-https://github.com/Akascape/CTkPDFViewer (Akash Bora, MIT).
-
-CTkPDFViewer notice:
-Copyright (c) 2023 Akash Bora
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+PDF pages are drawn one at a time by PyMuPDF. Notes are only drawn over them, so
+neither a script nor its PDF is ever rewritten.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
 import math
 from pathlib import Path
 import re
-import tkinter as tk
-from tkinter import colorchooser, filedialog
-from typing import Callable
 import uuid
 
-import customtkinter as ctk
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import QColorDialog, QComboBox, QDialog, QGridLayout, QScrollArea, QTextEdit, QVBoxLayout, QWidget
 
 from i18n import tr
 from scene_settings import atomic_write_json
-from ui_theme import FONT_FAMILY, button, font, label
+from scene_tasks import every
+from ui_theme import (BACKGROUND, Button, Card, Entry, LineLabel, Rows, arrange, column, font, label, pick_file, row)
 
 
 ACTIONS = {"play": "재생", "pause": "일시정지", "stop": "정지",
@@ -150,7 +131,7 @@ def annotation_path(document: ScriptDocument) -> Path:
 
 
 def validate_annotation(item: dict, document: ScriptDocument) -> dict:
-    """Validate persisted input before it reaches Tk tags or cue callbacks."""
+    """Validate persisted input before it reaches the viewer or cue callbacks."""
     if not isinstance(item, dict) or item.get("kind") not in {"highlight", "color", "cue"}:
         raise ScriptError(tr("지원하지 않는 대본 표시 형식입니다."))
     item = dict(item)
@@ -212,349 +193,364 @@ def save_annotations(document: ScriptDocument, annotations: list[dict]) -> None:
     atomic_write_json(annotation_path(document), payload)
 
 
-class CTkPDFViewer(ctk.CTkFrame):
-    """CTkPDFViewer adaptation: lazy pages, rectangle selection, original untouched."""
+class _PdfPage(QWidget):
+    """The visible page, with notes and the rectangle being selected over it."""
 
-    def __init__(self, master, *, file: str | Path, on_error=None, on_cue_selected=None, **kwargs):
-        super().__init__(master, **kwargs)
+    def __init__(self, viewer: PdfViewer) -> None:
+        super().__init__()
+        self.viewer = viewer
+        self.picture: QImage | None = None
+        self._from: QPointF | None = None
+
+    def _point(self, event) -> QPointF:
+        """The pointer in page coordinates from 0 to 1."""
+        at = event.position()
+        return QPointF(min(1, max(0, at.x() / self.width())), min(1, max(0, at.y() / self.height())))
+
+    def area(self, rect: list[float]) -> QRectF:
+        return QRectF(QPointF(rect[0] * self.width(), rect[1] * self.height()), QPointF(rect[2] * self.width(), rect[3] * self.height()))
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._from = self._point(event)
+            for item in self.viewer.notes("cue"):
+                if self.area(item["rect"]).contains(event.position()):
+                    self.viewer.cue_clicked.emit(item["id"])
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._from is not None:
+            a, b = self._from, self._point(event)
+            self.viewer.selection = [min(a.x(), b.x()), min(a.y(), b.y()), max(a.x(), b.x()), max(a.y(), b.y())]
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._from is not None:
+            self.mouseMoveEvent(event)
+            self._from = None
+            x0, y0, x1, y1 = self.viewer.selection
+            if x1 - x0 < .003 or y1 - y0 < .003:
+                self.viewer.selection = None
+                self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        if self.picture is not None:
+            painter.drawImage(self.rect(), self.picture)
+        for item in self.viewer.notes("cue"):
+            box = self.area(item["rect"])
+            painter.setPen(QPen(QColor("#2563eb"), 2))
+            painter.drawRect(box)
+            painter.setPen(QColor("#1d4ed8"))
+            painter.setFont(font(12, True))
+            painter.drawText(box.adjusted(4, 3, 400, 100), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, "♪ " + item["target"])
+        if self.viewer.selection is not None:
+            painter.setPen(QPen(QColor("#f97316"), 2, Qt.PenStyle.DashLine))
+            painter.drawRect(self.area(self.viewer.selection))
+
+
+class PdfViewer(QWidget):
+    """One page at a time, with rectangle selection; the original stays untouched."""
+
+    cue_clicked = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, file: str | Path) -> None:
+        super().__init__()
+        import pymupdf
+        self._pymupdf = pymupdf
         try:
-            import pymupdf as fitz
-        except ImportError as exc:
-            self.destroy()
-            raise ScriptError(tr("PDF 보기에 PyMuPDF가 필요합니다.")) from exc
-        self._fitz = fitz
-        try:
-            self.document = fitz.open(str(file))
-            if self.document.needs_pass:
-                self.document.close()
-                raise ScriptError(tr("암호가 설정된 PDF입니다. 암호를 해제한 사본을 선택해 주세요."))
-            if not len(self.document):
-                self.document.close()
-                raise ScriptError(tr("PDF에 페이지가 없습니다."))
+            self.document = pymupdf.open(str(file))
         except Exception as exc:
-            self.destroy()
             raise ScriptError(tr("PDF를 열 수 없습니다: {error}", error=exc)) from exc
-        self.on_error = on_error or (lambda _message: None)
-        self.on_cue_selected = on_cue_selected or (lambda _id: None)
-        self.page = 0
-        self.zoom = 1.0
+        problem = (tr("암호가 설정된 PDF입니다. 암호를 해제한 사본을 선택해 주세요.") if self.document.needs_pass
+                   else "" if len(self.document) else tr("PDF에 페이지가 없습니다."))
+        if problem:
+            self.document.close()
+            raise ScriptError(problem)
+        self.page, self.zoom = 0, 1.0
         self.annotations: list[dict] = []
         self.selection: list[float] | None = None
-        self._photo = None
-        self._render_timer = None
-        self._drag_start = None
         self._closed = False
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-        nav = ctk.CTkFrame(self, fg_color="transparent")
-        nav.grid(row=0, column=0, columnspan=2, sticky="ew", pady=4)
-        nav.columnconfigure(1, weight=1)
-        button(nav, text=tr("◀ 이전"), compact=True, command=lambda: self.show_page(self.page - 1)).grid(row=0, column=0)
-        self.page_var = tk.StringVar(self)
-        label(nav, textvariable=self.page_var, muted=True).grid(row=0, column=1, padx=8)
-        button(nav, text=tr("다음 ▶"), compact=True, command=lambda: self.show_page(self.page + 1)).grid(row=0, column=2)
-        self.canvas = tk.Canvas(self, bg="#dce3ed", highlightthickness=0)
-        self.canvas.grid(row=1, column=0, sticky="nsew")
-        scrollbar = ctk.CTkScrollbar(self, command=self.canvas.yview)
-        scrollbar.grid(row=1, column=1, sticky="ns")
-        horizontal = ctk.CTkScrollbar(self, orientation="horizontal", command=self.canvas.xview)
-        horizontal.grid(row=2, column=0, sticky="ew")
-        self.canvas.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
-        self.canvas.bind("<Configure>", lambda _event: self.schedule_render())
-        self.canvas.bind("<ButtonPress-1>", self._press)
-        self.canvas.bind("<B1-Motion>", self._drag)
-        self.canvas.bind("<ButtonRelease-1>", self._release)
-        self.canvas.bind("<MouseWheel>", self._wheel)
-        self.schedule_render()
+        self.page_label = label(muted=True)
+        self.page_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.canvas = _PdfPage(self)
+        self.scroll = QScrollArea()
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.scroll.setWidget(self.canvas)
+        arrange(QVBoxLayout(self), row(Button(tr("◀ 이전"), lambda: self.show_page(self.page - 1), compact=True), (self.page_label, 1),
+                                       Button(tr("다음 ▶"), lambda: self.show_page(self.page + 1), compact=True)),
+                (Card("#dce3ed", layout=column(self.scroll, margins=(4, 4, 4, 4))), 1))
+        # Resizing a window sends many sizes; the page is drawn for the last one.
+        self._soon = every(self, 60, self.render_page)
+        self._soon.setSingleShot(True)
 
-    def _wheel(self, event):
-        self.canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
-        return "break"
+    def notes(self, kind: str) -> list[dict]:
+        return [item for item in self.annotations if item["page"] == self.page and item["kind"] == kind]
 
-    def schedule_render(self):
-        if self._closed:
-            return
-        if self._render_timer is not None:
-            self.after_cancel(self._render_timer)
-        self._render_timer = self.after(100, self._render)
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._soon.start()
 
-    def show_page(self, page: int):
-        if not 0 <= page < len(self.document):
-            return
-        self.page = page
-        self.selection = None
-        self.canvas.yview_moveto(0)
-        self.schedule_render()
+    def show_page(self, page: int) -> None:
+        if 0 <= page < len(self.document):
+            self.page, self.selection = page, None
+            self.scroll.verticalScrollBar().setValue(0)
+            self.render_page()
 
-    def set_annotations(self, annotations: list[dict]):
+    def set_zoom(self, zoom: float) -> None:
+        self.zoom = max(.5, min(3.0, zoom))
+        self.render_page()
+
+    def set_annotations(self, annotations: list[dict]) -> None:
         self.annotations = annotations
-        self.schedule_render()
+        self.render_page()
 
-    def _render(self):
-        self._render_timer = None
+    def render_page(self) -> None:
+        self._soon.stop()
         if self._closed:
             return
         try:
-            from PIL import Image, ImageDraw, ImageOps, ImageTk
             page = self.document[self.page]
-            width = max(240, self.canvas.winfo_width() - 20)
-            scale = min(4.0, max(0.2, width / page.rect.width * self.zoom))
-            pix = page.get_pixmap(matrix=self._fitz.Matrix(scale, scale), alpha=False)
-            picture = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            # Color notes recolor ink in the selected region while preserving its
-            # raster shape. They are display-only, including for scanned PDFs.
-            for item in self.annotations:
-                if item["page"] != self.page or item["kind"] == "cue":
-                    continue
-                box = [round(v * (pix.width if i % 2 == 0 else pix.height)) for i, v in enumerate(item["rect"])]
-                if item["kind"] == "color":
-                    crop = picture.crop(box).convert("L")
-                    picture.paste(ImageOps.colorize(crop, black=item["color"], white="white"), box)
-                else:
-                    overlay = Image.new("RGBA", picture.size, (0, 0, 0, 0))
-                    ImageDraw.Draw(overlay).rectangle(box, fill=item["color"] + "66")
-                    picture = Image.alpha_composite(picture.convert("RGBA"), overlay).convert("RGB")
-            self._photo = ImageTk.PhotoImage(picture, master=self.canvas)
-            self.canvas.delete("all")
-            self.canvas.create_image(10, 5, image=self._photo, anchor="nw")
-            self.image_size = (pix.width, pix.height)
-            self.canvas.configure(scrollregion=(0, 0, pix.width + 20, pix.height + 10))
-            for item in self.annotations:
-                if item["kind"] != "cue" or item["page"] != self.page:
-                    continue
-                coordinates = self._canvas_rect(item["rect"])
-                tag = "cue_" + item["id"]
-                self.canvas.create_rectangle(*coordinates, outline="#2563eb", width=3, tags=(tag,))
-                self.canvas.create_text(coordinates[0] + 3, coordinates[1] + 3,
-                                        anchor="nw", fill="#1d4ed8", text="♪ " + item["target"],
-                                        font=(FONT_FAMILY, 11, "bold"), tags=(tag,))
-                self.canvas.tag_bind(tag, "<Button-1>", lambda _event, key=item["id"]: self.on_cue_selected(key))
-            self._draw_selection()
-            self.page_var.set(tr("{page} / {pages} 쪽 · {zoom}%", page=self.page + 1, pages=len(self.document), zoom=round(self.zoom * 100)))
+            room = max(240, self.scroll.viewport().width() - 2)
+            scale = min(4.0, max(.2, room / page.rect.width * self.zoom))
+            sharp = scale * self.devicePixelRatioF()
+            pixels = page.get_pixmap(matrix=self._pymupdf.Matrix(sharp, sharp), alpha=False)
+            picture = QImage(pixels.samples, pixels.width, pixels.height, pixels.stride, QImage.Format.Format_RGB888)
+            self.canvas.picture = self._with_notes(picture.convertToFormat(QImage.Format.Format_RGB32))
+            self.canvas.setFixedSize(round(page.rect.width * scale), round(page.rect.height * scale))
+            self.canvas.update()
+            self.page_label.setText(tr("{page} / {pages} 쪽 · {zoom}%", page=self.page + 1, pages=len(self.document), zoom=round(self.zoom * 100)))
         except Exception as exc:
-            self.on_error(tr("PDF 페이지를 표시할 수 없습니다: {error}", error=exc))
+            self.failed.emit(tr("PDF 페이지를 표시할 수 없습니다: {error}", error=exc))
 
-    def _canvas_rect(self, rect):
-        return [10 + rect[0] * self.image_size[0], 5 + rect[1] * self.image_size[1],
-                10 + rect[2] * self.image_size[0], 5 + rect[3] * self.image_size[1]]
+    def _with_notes(self, picture: QImage) -> QImage:
+        def box(item: dict) -> QRect:
+            x0, y0, x1, y1 = item["rect"]
+            corner = QPoint(round(x0 * picture.width()), round(y0 * picture.height()))
+            return QRect(corner, QPoint(round(x1 * picture.width()) - 1, round(y1 * picture.height()) - 1))
 
-    def _point(self, event):
-        width, height = getattr(self, "image_size", (1, 1))
-        return (min(1, max(0, (self.canvas.canvasx(event.x) - 10) / width)),
-                min(1, max(0, (self.canvas.canvasy(event.y) - 5) / height)))
+        painter = QPainter(picture)
+        for item in self.notes("color"):
+            # Recolour the ink and keep its shape, also in scanned PDFs: black
+            # becomes the colour, and white paper stays white.
+            area = box(item)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            painter.drawImage(area, picture.copy(area).convertToFormat(QImage.Format.Format_Grayscale8))
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+            painter.fillRect(area, QColor(item["color"]))
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        for item in self.notes("highlight"):
+            color = QColor(item["color"])
+            color.setAlpha(0x66)
+            painter.fillRect(box(item), color)
+        painter.end()
+        return picture
 
-    def _press(self, event):
-        self._drag_start = self._point(event)
-
-    def _drag(self, event):
-        if self._drag_start is None:
-            return
-        x, y = self._point(event)
-        sx, sy = self._drag_start
-        self.selection = [min(x, sx), min(y, sy), max(x, sx), max(y, sy)]
-        self._draw_selection()
-
-    def _release(self, event):
-        self._drag(event)
-        self._drag_start = None
-        if self.selection and (self.selection[2] - self.selection[0] < .003 or self.selection[3] - self.selection[1] < .003):
-            self.selection = None
-            self.canvas.delete("selection")
-
-    def _draw_selection(self):
-        self.canvas.delete("selection")
-        if self.selection and hasattr(self, "image_size"):
-            self.canvas.create_rectangle(*self._canvas_rect(self.selection), outline="#f97316", width=2,
-                                         dash=(4, 3), tags=("selection",))
-
-    def close(self):
-        if self._closed:
-            return
-        self._closed = True
-        if self._render_timer is not None:
-            self.after_cancel(self._render_timer)
-            self._render_timer = None
-        self.document.close()
+    def close_document(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._soon.stop()
+            self.document.close()
 
 
-class ScriptViewerFrame(ctk.CTkFrame):
+class ScriptText(QTextEdit):
+    """The text of a TXT or DOCX script. Positions count characters, as notes store them."""
+
+    clicked = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setReadOnly(True)
+        self.setUndoRedoEnabled(False)
+        self._wide: list[int] = []  # Characters such as emoji, which Qt counts twice.
+
+    def show_script(self, document: ScriptDocument) -> None:
+        self.setExtraSelections([])
+        self.setCurrentCharFormat(QTextCharFormat())
+        self.setPlainText(document.text)
+        self._wide = [index for index, char in enumerate(document.text) if ord(char) > 0xFFFF]
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        for style in document.styles:
+            look = QTextCharFormat()
+            if style.get("bold"):
+                look.setFontWeight(700)
+            if style.get("italic"):
+                look.setFontItalic(True)
+            if "foreground" in style:
+                look.setForeground(QColor(style["foreground"]))
+            if "background" in style:
+                look.setBackground(QColor(style["background"]))
+            self._place(cursor, style["start"], style["end"])
+            cursor.mergeCharFormat(look)
+        cursor.endEditBlock()
+        self.verticalScrollBar().setValue(0)
+
+    def _to_qt(self, index: int) -> int:
+        return index + sum(wide < index for wide in self._wide)
+
+    def _from_qt(self, position: int) -> int:
+        for wide in self._wide:
+            if wide + 1 >= position:
+                break
+            position -= 1
+        return position
+
+    def _place(self, cursor: QTextCursor, start: int, end: int) -> None:
+        cursor.setPosition(self._to_qt(start))
+        cursor.setPosition(self._to_qt(end), QTextCursor.MoveMode.KeepAnchor)
+
+    def selected_range(self) -> tuple[int, int]:
+        cursor = self.textCursor()
+        return self._from_qt(cursor.selectionStart()), self._from_qt(cursor.selectionEnd())
+
+    def select_range(self, start: int, end: int) -> None:
+        cursor = self.textCursor()
+        self._place(cursor, start, end)
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+
+    def show_notes(self, annotations: list[dict]) -> None:
+        """Draw notes over the text without changing its document."""
+        notes = []
+        for item in annotations:
+            note = QTextEdit.ExtraSelection()
+            if item["kind"] == "cue":
+                note.format.setBackground(QColor("#dbeafe"))
+                note.format.setForeground(QColor("#1d4ed8"))
+                note.format.setFontUnderline(True)
+            elif item["kind"] == "highlight":
+                note.format.setBackground(QColor(item["color"]))
+            else:
+                note.format.setForeground(QColor(item["color"]))
+            note.cursor = QTextCursor(self.document())
+            self._place(note.cursor, item["start"], item["end"])
+            notes.append(note)
+        self.setExtraSelections(notes)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and not self.textCursor().hasSelection():
+            self.clicked.emit(self._from_qt(self.cursorForPosition(event.position().toPoint()).position()))
+
+
+class ScriptViewerFrame(QWidget):
     """Right-hand local script surface. Cue GO is the only playback trigger."""
 
-    def __init__(self, master, on_cue: Callable[..., None], on_error=None, **kwargs):
-        super().__init__(master, fg_color="white", **kwargs)
-        self.on_cue = on_cue
-        self.on_error = on_error
+    def __init__(self, on_cue: Callable[..., None], on_error: Callable[[str], None] | None = None) -> None:
+        super().__init__()
+        self.on_cue, self.on_error = on_cue, on_error
         self.document: ScriptDocument | None = None
         self.annotations: list[dict] = []
-        self.pdf: CTkPDFViewer | None = None
+        self.pdf: PdfViewer | None = None
         self.font_size = 18
-        self._selected_cue = None
-        self._closed = False
+        self._selected_cue: str | None = None
         self._annotation_backup_needed = False
-        self._style_fonts = []
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 4))
-        header.columnconfigure(0, weight=1)
-        self.name_var = tk.StringVar(self, "TXT · DOCX · PDF")
-        label(header, textvariable=self.name_var, size=14, bold=True, wraplength=260).grid(row=0, column=0, sticky="w")
-        button(header, text=tr("대본 열기"), compact=True, command=self.open_file).grid(row=0, column=1)
-        toolbar = ctk.CTkFrame(self, fg_color="#f3f6fa")
-        toolbar.grid(row=2, column=0, sticky="ew", padx=12, pady=6)
-        button(toolbar, text="A−", compact=True, command=lambda: self._resize_font(-2)).grid(row=0, column=0, padx=3, pady=5)
-        button(toolbar, text="A+", compact=True, command=lambda: self._resize_font(2)).grid(row=0, column=1, padx=3, pady=5)
-        button(toolbar, text=tr("형광펜"), compact=True, command=lambda: self._add_style("highlight")).grid(row=0, column=2, padx=3, pady=5)
-        button(toolbar, text=tr("글자색"), compact=True, command=lambda: self._add_style("color")).grid(row=0, column=3, padx=3, pady=5)
-        button(toolbar, text=tr("♪ 오디오 큐 추가"), compact=True, accent=True, command=self._add_cue).grid(row=1, column=0, columnspan=2, sticky="ew", padx=3, pady=(0, 5))
-        button(toolbar, text=tr("선택 표시 지우기"), compact=True, command=self._remove_selection).grid(row=1, column=2, columnspan=2, sticky="ew", padx=3, pady=(0, 5))
-        for column in range(4):
-            toolbar.columnconfigure(column, weight=1)
-        self.body = ctk.CTkFrame(self, fg_color="transparent")
-        self.body.grid(row=3, column=0, sticky="nsew", padx=12)
-        self.body.columnconfigure(0, weight=1)
-        self.body.rowconfigure(0, weight=1)
-        self.textbox = ctk.CTkTextbox(self.body, wrap="word", font=font(self.font_size),
-                                      fg_color="#fcfdff", text_color="#17253d")
-        self.textbox.grid(row=0, column=0, sticky="nsew")
-        self.textbox.insert("1.0", tr("대본을 열어 주세요.\n\n글자를 드래그해 형광펜·글자색·오디오 큐를 추가할 수 있습니다.\nPDF는 페이지 위에서 사각형으로 범위를 선택합니다.\n\n오디오 큐는 아래 GO 버튼으로 실행합니다."))
-        self.textbox.configure(state="disabled")
-        self.textbox._textbox.configure(exportselection=False)
-        self.status_var = tk.StringVar(self, tr("표시는 원본 옆 .scene.json 파일에 자동 저장됩니다."))
-        label(self, textvariable=self.status_var, size=11, muted=True, wraplength=500).grid(row=4, column=0, sticky="ew", padx=14, pady=(5, 0))
-        self.cue_list = ctk.CTkScrollableFrame(self, height=48, fg_color="#eff5ff",
-            label_text=tr("오디오 하이라이팅 · GO로 실행"), label_font=font(12))
-        # CTkScrollableFrame's scrollbar defaults to 200 px and otherwise forces
-        # a taller grid row even when the canvas height is set to a small value.
-        self.cue_list._scrollbar.configure(height=48)
-        self.cue_list.grid(row=5, column=0, sticky="ew", padx=12, pady=(6, 12))
-        self.cue_list.columnconfigure(0, weight=1)
+        self.name_label = LineLabel("TXT · DOCX · PDF", size=14, bold=True)
+        tools = QGridLayout()
+        for place, control in (((0, 0), Button("A－", lambda: self._resize_font(-2), compact=True)),
+                               ((0, 1), Button("A＋", lambda: self._resize_font(2), compact=True)),
+                               ((0, 2), Button(tr("형광펜"), lambda: self._add_style("highlight"), compact=True)),
+                               ((0, 3), Button(tr("글자색"), lambda: self._add_style("color"), compact=True)),
+                               ((1, 0, 1, 2), Button(tr("♪ 오디오 큐 추가"), self._add_cue, compact=True, accent=True)),
+                               ((1, 2, 1, 2), Button(tr("선택 표시 지우기"), self._remove_selection, compact=True))):
+            tools.addWidget(control, *place)
+        arrange(tools, margins=(6, 6, 6, 6), spacing=5)
+        self.text = ScriptText()
+        self.text.setPlainText(tr("대본을 열어 주세요.\n\n글자를 드래그해 형광펜·글자색·오디오 큐를 추가할 수 있습니다.\nPDF는 페이지 위에서 사각형으로 범위를 선택합니다.\n\n오디오 큐는 아래 GO 버튼으로 실행합니다."))
+        self.text.clicked.connect(self._text_clicked)
+        self.body = QWidget()
+        arrange(QVBoxLayout(self.body), self.text)
+        self.body.setMinimumHeight(110)
+        self.status_label = label(tr("표시는 원본 옆 .scene.json 파일에 자동 저장됩니다."), size=11, muted=True, wrap=True)
+        self.cue_list = Rows(margins=(2, 2, 2, 2), spacing=4)
+        self.cue_card = Card("#eff5ff", layout=column(label(tr("오디오 하이라이팅 · GO로 실행"), size=12, bold=True), self.cue_list,
+                                                      margins=(10, 6, 6, 6), spacing=4))
+        self.cue_card.setFixedHeight(108)
+        arrange(QVBoxLayout(self), row((self.name_label, 1), Button(tr("대본 열기"), self.open_file, compact=True)),
+                Card(BACKGROUND, 6, tools), (self.body, 1), self.status_label, self.cue_card, margins=(12, 4, 12, 12), spacing=6)
+        self._apply_font()
         self._refresh_cues()
 
-    def _error(self, message):
-        self.status_var.set(str(message))
+    def _error(self, message: object) -> None:
+        self.status_label.setText(str(message))
         if self.on_error is not None:
             self.on_error(str(message))
 
-    def update_settings(self, settings: dict):
-        size = settings.get("script_font_size", self.font_size)
-        if isinstance(size, (int, float)):
-            self.font_size = max(10, min(48, int(size)))
-            self._apply_styles()
-
-    def open_file(self, path=None):
-        if self._closed:
-            return
-        if path is None:
-            path = filedialog.askopenfilename(parent=self, title=tr("대본 선택"), filetypes=[
-                (tr("대본"), "*.txt *.docx *.pdf"), (tr("텍스트"), "*.txt"),
-                (tr("Word 문서"), "*.docx"), ("PDF", "*.pdf")])
+    def open_file(self, path: str | Path | None = None) -> None:
+        path = path or pick_file(self, tr("대본 선택"), [(tr("대본"), "*.txt *.docx *.pdf"), (tr("텍스트"), "*.txt"),
+                                                     (tr("Word 문서"), "*.docx"), ("PDF", "*.pdf")])
         if not path:
             return
         try:
             document = read_script(path)
             # Validate a PDF before replacing an already-open usable document.
-            pdf = CTkPDFViewer(self.body, file=document.path, on_error=self._error,
-                              on_cue_selected=self._select_cue) if document.path.suffix.lower() == ".pdf" else None
-        except Exception as exc:
-            self._error(str(exc))
+            pdf = PdfViewer(document.path) if document.path.suffix.lower() == ".pdf" else None
+        except (OSError, ScriptError) as exc:
+            self._error(exc)
             return
-        if self.pdf is not None:
-            self.pdf.close()
-            self.pdf.destroy()
-        self.document = document
-        self.pdf = pdf
-        self.annotations = []
-        self._selected_cue = None
+        self._drop_pdf()
+        self.document, self.pdf = document, pdf
+        self.annotations, self._selected_cue = [], None
         self._annotation_backup_needed = False
-        annotation_error = ""
+        problem = ""
         try:
             self.annotations = load_annotations(document)
-            if self.pdf is not None:
-                self.annotations = [a for a in self.annotations if a["page"] < len(self.pdf.document)]
+            if pdf is not None:
+                self.annotations = [a for a in self.annotations if a["page"] < len(pdf.document)]
         except ScriptError as exc:
-            annotation_error = str(exc)
+            problem = str(exc)
             self._annotation_backup_needed = True
-        self.name_var.set(document.path.name)
+        self.name_label.setText(document.path.name)
+        self.text.setVisible(pdf is None)
         if pdf is not None:
-            self.textbox.grid_remove()
-            pdf.grid(row=0, column=0, sticky="nsew")
+            pdf.failed.connect(self._error)
+            pdf.cue_clicked.connect(self._select_cue)
+            self.body.layout().addWidget(pdf)
         else:
-            self.textbox.grid()
-            self.textbox.configure(state="normal")
-            self.textbox.delete("1.0", "end")
-            self.textbox.insert("1.0", document.text)
-            self.textbox.configure(state="disabled")
-            self.textbox.yview_moveto(0)
-        self._apply_styles()
+            self.text.show_script(document)
+        self._show_notes()
         self._refresh_cues()
-        self.status_var.set(annotation_error or tr("범위 선택 → 표시 추가 · 오디오 큐는 GO로 실행합니다."))
+        self.status_label.setText(problem or tr("범위 선택 → 표시 추가 · 오디오 큐는 GO로 실행합니다."))
 
-    def _resize_font(self, step):
-        self.font_size = max(10, min(48, self.font_size + step))
+    def _drop_pdf(self) -> None:
         if self.pdf is not None:
-            self.pdf.zoom = max(.5, min(3.0, self.pdf.zoom + step / 10))
-            self.pdf.schedule_render()
-        else:
-            self._apply_styles()
+            self.pdf.close_document()
+            self.pdf.hide()
+            self.pdf.deleteLater()
+            self.pdf = None
 
-    def _apply_styles(self):
-        self.textbox.configure(font=font(self.font_size))
+    def _resize_font(self, step: int) -> None:
+        if self.pdf is not None:
+            self.pdf.set_zoom(self.pdf.zoom + step / 10)
+        else:
+            self.font_size = max(10, min(48, self.font_size + step))
+            self._apply_font()
+
+    def _apply_font(self) -> None:
+        self.text.setFont(font(self.font_size))
+
+    def _show_notes(self) -> None:
         if self.pdf is not None:
             self.pdf.set_annotations(self.annotations)
-            return
-        text = self.textbox._textbox
-        for name in text.tag_names():
-            if name.startswith(("style_", "note_")):
-                text.tag_delete(name)
-        self._style_fonts = []
-        if self.document is None:
-            return
-        for index, style in enumerate(self.document.styles):
-            name = f"style_{index}"
-            options = {key: style[key] for key in ("foreground", "background") if key in style}
-            if style.get("bold") or style.get("italic"):
-                from tkinter import font as tkfont
-                # Negative Tk font sizes are pixels, matching CTkFont scaling.
-                styled_font = tkfont.Font(root=self, family=FONT_FAMILY,
-                    size=-round(self.font_size * self._get_widget_scaling()),
-                    weight="bold" if style.get("bold") else "normal",
-                    slant="italic" if style.get("italic") else "roman")
-                self._style_fonts.append(styled_font)
-                options["font"] = styled_font
-            text.tag_configure(name, **options)
-            text.tag_add(name, f"1.0+{style['start']}c", f"1.0+{style['end']}c")
-        for item in self.annotations:
-            tag = "note_" + item["id"]
-            if item["kind"] == "cue":
-                text.tag_configure(tag, background="#dbeafe", foreground="#1d4ed8", underline=True)
-                text.tag_bind(tag, "<Button-1>", lambda _event, key=item["id"]: self._select_cue(key))
-            else:
-                text.tag_configure(tag, **{"background" if item["kind"] == "highlight" else "foreground": item["color"]})
-            text.tag_add(tag, f"1.0+{item['start']}c", f"1.0+{item['end']}c")
-        text.tag_raise("sel")
+        elif self.document is not None:
+            self.text.show_notes(self.annotations)
 
-    def _selection(self, *, allow_page=False):
+    def _selection(self, *, allow_page: bool = False) -> dict:
         if self.document is None:
             raise ScriptError(tr("대본을 먼저 열어 주세요."))
         if self.pdf is not None:
-            rect = self.pdf.selection
-            if rect is None and allow_page:
-                rect = [0.02, 0.02, .98, .08]
+            rect = self.pdf.selection or ([.02, .02, .98, .08] if allow_page else None)
             if rect is None:
                 raise ScriptError(tr("PDF 위에서 드래그해 표시할 범위를 선택해 주세요."))
             return {"page": self.pdf.page, "rect": list(rect)}
-        ranges = self.textbox._textbox.tag_ranges("sel")
-        if len(ranges) != 2:
-            raise ScriptError(tr("대본에서 표시할 글자를 드래그해 선택해 주세요."))
-        text = self.textbox._textbox
-        start = len(text.get("1.0", ranges[0]))
-        end = min(len(self.document.text), len(text.get("1.0", ranges[1])))
+        start, end = self.text.selected_range()
+        end = min(len(self.document.text), end)
         if start >= end:
-            raise ScriptError(tr("한 글자 이상 선택해 주세요."))
+            raise ScriptError(tr("대본에서 표시할 글자를 드래그해 선택해 주세요."))
         return {"start": start, "end": end}
 
-    def _persist(self):
+    def _persist(self) -> bool:
         try:
             backup = None
             if self._annotation_backup_needed:
@@ -565,149 +561,152 @@ class ScriptViewerFrame(ctk.CTkFrame):
                         stream.write(original.read_bytes())
                 self._annotation_backup_needed = False
             save_annotations(self.document, self.annotations)
-            self.status_var.set(tr("대본 표시를 저장했습니다.") + (tr(" 이전 표시 백업: {name}", name=backup.name) if backup else tr(" 원본 파일은 그대로 유지됩니다.")))
+            self.status_label.setText(tr("대본 표시를 저장했습니다.") + (tr(" 이전 표시 백업: {name}", name=backup.name) if backup
+                                                             else tr(" 원본 파일은 그대로 유지됩니다.")))
             return True
         except (OSError, ScriptError) as exc:
             self._error(tr("표시를 저장하지 못했습니다: {error}", error=exc))
             return False
 
-    def _add_style(self, kind):
+    def _change_notes(self, annotations: list[dict]) -> None:
+        self.annotations = annotations
+        self._persist()
+        self._show_notes()
+        self._refresh_cues()
+
+    def _add_style(self, kind: str) -> None:
         try:
             selected = self._selection()
         except ScriptError as exc:
-            self._error(str(exc))
+            self._error(exc)
             return
-        color = colorchooser.askcolor("#fff59d" if kind == "highlight" else "#dc2626",
-                                     parent=self, title=tr("형광펜 색") if kind == "highlight" else tr("글자색"))[1]
-        if not color:
-            return
-        item = {"id": uuid.uuid4().hex, "kind": kind, "color": color, **selected}
-        self.annotations.append(item)
-        self._persist()
-        self._apply_styles()
+        color = QColorDialog.getColor(QColor("#fff59d" if kind == "highlight" else "#dc2626"), self,
+                                      tr("형광펜 색") if kind == "highlight" else tr("글자색"))
+        if color.isValid():
+            self._change_notes([*self.annotations, {"id": uuid.uuid4().hex, "kind": kind, "color": color.name(), **selected}])
 
-    def _add_cue(self):
+    def _add_cue(self) -> None:
         try:
             selected = self._selection(allow_page=True)
         except ScriptError as exc:
-            self._error(str(exc))
+            self._error(exc)
             return
-        window = ctk.CTkToplevel(self)
-        window.title(tr("오디오 하이라이팅 추가"))
-        window.geometry("390x370")
-        window.transient(self.winfo_toplevel())
-        window.resizable(False, False)
-        window.columnconfigure(0, weight=1)
-        label(window, text=tr("BGM 번호 또는 목록의 파일명"), bold=True).grid(row=0, column=0, sticky="w", padx=20, pady=(18, 4))
-        target = ctk.CTkEntry(window, font=font(), placeholder_text=tr("예: 2, bgm2_song.mp3"))
-        target.grid(row=1, column=0, sticky="ew", padx=20)
-        action = ctk.CTkOptionMenu(window, values=[tr(name) for name in ACTIONS.values()], font=font())
-        action.grid(row=2, column=0, sticky="ew", padx=20, pady=12)
-        value_label = label(window, text=tr("수치 입력 (볼륨 % / 재생 위치 초)"), muted=True)
-        value_label.grid(row=3, column=0, sticky="w", padx=20)
-        value_entry = ctk.CTkEntry(window, font=font(), placeholder_text=tr("예: 50 (%) 또는 12.5 (초)"), state="disabled")
-        value_entry.grid(row=4, column=0, sticky="ew", padx=20, pady=(2, 10))
-        action.configure(command=lambda choice: value_entry.configure(
-            state="normal" if choice in (tr(ACTIONS["volume"]), tr(ACTIONS["seek"])) else "disabled"))
-        label(window, text=tr("대상을 비우면 현재 음원에 적용합니다.\n큐는 추가 후 GO 버튼으로 실행합니다."), muted=True).grid(row=5, column=0, sticky="w", padx=20)
+        CueDialog(self, self.document, selected).open()
 
-        def add():
-            key = next(key for key, value in ACTIONS.items() if tr(value) == action.get())
-            item = {"id": uuid.uuid4().hex, "kind": "cue", "action": key,
-                    "target": target.get().strip(), **selected}
-            try:
-                if key in {"volume", "seek"}:
-                    item["value"] = float(value_entry.get())
-                item = validate_annotation(item, self.document)
-            except (ValueError, ScriptError) as exc:
-                self._error(tr("큐 수치를 확인해 주세요: {error}", error=exc))
-                value_entry.focus_set()
-                return
-            self.annotations.append(item)
-            self._persist()
-            self._apply_styles()
-            self._refresh_cues()
-            window.destroy()
+    def add_cue(self, cue: dict) -> None:
+        self._change_notes([*self.annotations, cue])
 
-        button(window, text=tr("큐 추가"), accent=True, command=add).grid(row=6, column=0, sticky="ew", padx=20, pady=15)
-        target.focus_set()
-
-    def _remove_selection(self):
+    def _remove_selection(self) -> None:
         try:
             selected = self._selection()
         except ScriptError as exc:
-            self._error(str(exc))
+            self._error(exc)
             return
-        def overlaps(item):
+
+        def overlaps(item: dict) -> bool:
             if self.pdf is not None:
                 a, b = selected["rect"], item["rect"]
                 return item["page"] == selected["page"] and a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
             return item["start"] < selected["end"] and selected["start"] < item["end"]
-        self.annotations = [item for item in self.annotations if not overlaps(item)]
-        self._persist()
-        self._apply_styles()
-        self._refresh_cues()
 
-    def _select_cue(self, key):
+        self._change_notes([item for item in self.annotations if not overlaps(item)])
+
+    def _text_clicked(self, position: int) -> None:
+        cue = next((item for item in self.annotations if item["kind"] == "cue" and item.get("start", -1) <= position <= item.get("end", -1)), None)
+        if cue is not None:
+            self._select_cue(cue["id"])
+
+    def _select_cue(self, key: str) -> None:
         self._selected_cue = key
         cue = next((item for item in self.annotations if item["id"] == key), None)
         if cue is not None:
-            self.status_var.set(tr("선택한 큐: {target} · {action} · 아래 GO로 실행",
-                                   target=cue["target"] or tr("현재 음원"), action=tr(ACTIONS[cue["action"]])))
+            self.status_label.setText(tr("선택한 큐: {target} · {action} · 아래 GO로 실행",
+                                         target=cue["target"] or tr("현재 음원"), action=tr(ACTIONS[cue["action"]])))
 
-    def _show_cue(self, item):
+    def _show_cue(self, item: dict) -> None:
         self._select_cue(item["id"])
         if self.pdf is not None:
             self.pdf.show_page(item["page"])
             self.pdf.selection = list(item["rect"])
+            self.pdf.canvas.update()
         else:
-            self.textbox.see(f"1.0+{item['start']}c")
-            self.textbox._textbox.tag_remove("sel", "1.0", "end")
-            self.textbox._textbox.tag_add("sel", f"1.0+{item['start']}c", f"1.0+{item['end']}c")
+            self.text.select_range(item["start"], item["end"])
 
-    def _execute_cue(self, item):
+    def _execute_cue(self, item: dict) -> None:
         try:
             if item["action"] in {"volume", "seek"}:
                 item = validate_annotation(item, self.document)
                 self.on_cue(item["action"], item["target"], item["value"])
             else:
                 self.on_cue(item["action"], item["target"])
-            self.status_var.set(tr("실행: {target} · {action}", target=item["target"] or tr("현재 음원"),
-                                   action=tr(ACTIONS[item["action"]])))
+            self.status_label.setText(tr("실행: {target} · {action}", target=item["target"] or tr("현재 음원"),
+                                         action=tr(ACTIONS[item["action"]])))
         except Exception as exc:
             self._error(tr("큐를 실행할 수 없습니다: {error}", error=exc))
 
-    def _delete_cue(self, key):
-        self.annotations = [item for item in self.annotations if item["id"] != key]
-        self._persist()
-        self._apply_styles()
-        self._refresh_cues()
+    def _delete_cue(self, key: str) -> None:
+        self._change_notes([item for item in self.annotations if item["id"] != key])
 
-    def _refresh_cues(self):
-        for widget in self.cue_list.winfo_children():
-            widget.destroy()
+    def _refresh_cues(self) -> None:
+        self.cue_list.clear()
         cues = [item for item in self.annotations if item["kind"] == "cue"]
         cues.sort(key=lambda item: (item.get("page", 0), item.get("start", item.get("rect", [0, 0])[1])))
         if not cues:
-            label(self.cue_list, text=tr("대본 범위를 선택한 뒤 ♪ 오디오 큐 추가"), muted=True, size=12).grid(row=0, column=0, sticky="w")
-        for row, item in enumerate(cues):
+            self.cue_list.rows.addWidget(label(tr("대본 범위를 선택한 뒤 ♪ 오디오 큐 추가"), muted=True, size=12, wrap=True))
+        for item in cues:
             location = (tr("{number}쪽", number=item["page"] + 1) if "page" in item
-                        else tr("{number}행", number=self.document.text[:item["start"]].count("\n") + 1))
+                        else tr("{number}행", number=self.document.text.count("\n", 0, item["start"]) + 1))
             title = f"{location} · {item['target'] or tr('현재 음원')} · {tr(ACTIONS[item['action']])}"
             if item["action"] in {"volume", "seek"}:
                 title += f" {item['value']:g}{'%' if item['action'] == 'volume' else tr('초')}"
-            cue_label = label(self.cue_list, text=title, size=12, wraplength=260)
-            cue_label.grid(row=row, column=0, sticky="w", padx=3, pady=3)
-            button(self.cue_list, text=tr("위치"), compact=True, command=lambda cue=item: self._show_cue(cue)).grid(row=row, column=1, padx=2, pady=3)
-            go = button(self.cue_list, text="GO", compact=True, accent=True, command=lambda cue=item: self._execute_cue(cue))
-            go.configure(width=44)
-            go.grid(row=row, column=2, padx=2, pady=3)
-            delete = button(self.cue_list, text="×", compact=True, command=lambda key=item["id"]: self._delete_cue(key))
-            delete.configure(width=28)
-            delete.grid(row=row, column=3, padx=2, pady=3)
+            shown = QWidget()
+            shown.setLayout(row((LineLabel(title, size=12), 1), Button(tr("위치"), lambda cue=item: self._show_cue(cue), compact=True),
+                                Button("GO", lambda cue=item: self._execute_cue(cue), compact=True, accent=True, width=44),
+                                Button("×", lambda key=item["id"]: self._delete_cue(key), compact=True, narrow=True, width=28), spacing=4))
+            self.cue_list.rows.addWidget(shown)
 
-    def close(self):
-        self._closed = True
-        if self.pdf is not None:
-            self.pdf.close()
+    def close_document(self) -> None:
+        self._drop_pdf()
 
+
+class CueDialog(QDialog):
+    """What the selected part of the script does when GO is pressed."""
+
+    def __init__(self, viewer: ScriptViewerFrame, document: ScriptDocument, selected: dict) -> None:
+        super().__init__(viewer)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.viewer, self.document, self.selected = viewer, document, selected
+        self.setWindowTitle(tr("오디오 하이라이팅 추가"))
+        self.setFixedWidth(400)
+        self.target = Entry(height=34, size=13, hint=tr("예: 2, bgm2_song.mp3"))
+        self.action = QComboBox()
+        self.action.setFixedHeight(34)
+        for key, name in ACTIONS.items():
+            self.action.addItem(tr(name), key)
+        self.value = Entry(height=34, size=13, hint=tr("예: 50 (%) 또는 12.5 (초)"))
+        self.action.currentIndexChanged.connect(self._action_changed)
+        self.message = label(tr("대상을 비우면 현재 음원에 적용합니다.\n큐는 추가 후 GO 버튼으로 실행합니다."), muted=True, wrap=True)
+        arrange(QVBoxLayout(self), label(tr("BGM 번호 또는 목록의 파일명"), bold=True), self.target, self.action,
+                label(tr("수치 입력 (볼륨 % / 재생 위치 초)"), muted=True), self.value, self.message,
+                Button(tr("큐 추가"), self.add, accent=True), margins=(20, 16, 20, 16), spacing=9)
+        self._action_changed()
+
+    def _action_changed(self) -> None:
+        self.value.setEnabled(self.action.currentData() in {"volume", "seek"})
+
+    def add(self) -> None:
+        if self.viewer.document is not self.document:
+            self.close()  # Another script was opened meanwhile.
+            return
+        cue = {"id": uuid.uuid4().hex, "kind": "cue", "action": self.action.currentData(), "target": self.target.text().strip(),
+               **self.selected}
+        try:
+            if cue["action"] in {"volume", "seek"}:
+                cue["value"] = float(self.value.text())
+            cue = validate_annotation(cue, self.document)
+        except ValueError as exc:  # Also a ScriptError.
+            self.message.setText(tr("큐 수치를 확인해 주세요: {error}", error=exc))
+            self.value.setFocus()
+            return
+        self.viewer.add_cue(cue)
+        self.close()

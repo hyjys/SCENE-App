@@ -1,4 +1,4 @@
-"""GitHub Releases updates for the manually published Windows Inno installer.
+"""GitHub Releases updates: the Windows installer, or a notice on macOS and Linux.
 
 The UI calls these blocking functions from a worker, then asks the operator when
 to install. In particular, a release check never interrupts a performance.
@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 from typing import Callable
@@ -22,6 +21,7 @@ import urllib.parse
 import urllib.request
 
 from i18n import tr
+from scene_platform import MACOS, WINDOWS, user_folder
 
 
 REPOSITORY = "hyjys/SCENE-App"
@@ -32,6 +32,13 @@ MAX_METADATA_BYTES = 2 * 1024 * 1024
 MAX_INSTALLER_BYTES = 2 * 1024 * 1024 * 1024
 _VERSION = re.compile(r"v?([0-9]{1,6}(?:\.[0-9]{1,6}){1,3})\Z")
 _INSTALLER = re.compile(r"sceneapp-([0-9]{1,6}(?:\.[0-9]{1,6}){1,3})-windows-x64(?:-setup)?\.exe\Z")
+
+
+def asset_names(version: str) -> tuple[str, ...]:
+    """The release files for this system, the preferred one first."""
+    if WINDOWS:
+        return f"sceneapp-{version}-windows-x64.exe", f"sceneapp-{version}-windows-x64-setup.exe"
+    return (f"sceneapp-{version}-macos-arm64.dmg" if MACOS else f"sceneapp-{version}-linux-x86_64.tar.xz",)
 
 
 class UpdateError(Exception):
@@ -97,9 +104,7 @@ def _validate_release(update: ReleaseUpdate) -> None:
     version_tuple(update.version)
     if update.tag not in {update.version, "v" + update.version}:
         raise UpdateError(tr("릴리스 태그와 버전이 일치하지 않습니다."))
-    allowed_names = {f"sceneapp-{update.version}-windows-x64.exe",
-                     f"sceneapp-{update.version}-windows-x64-setup.exe"}
-    if update.name not in allowed_names:
+    if update.name not in asset_names(update.version):
         raise UpdateError(tr("공식 SCENE App 설치 파일 이름이 아닙니다."))
     expected = f"https://github.com/{REPOSITORY}/releases/download/{update.tag}/{update.name}"
     if update.url != expected:
@@ -137,16 +142,14 @@ def check_for_update(current_version: str) -> ReleaseUpdate | None:
         if version_tuple(tag) <= current:
             return None
         version = tag.removeprefix("v")
-        preferred = [f"sceneapp-{version}-windows-x64.exe",
-                     f"sceneapp-{version}-windows-x64-setup.exe"]
         assets = payload.get("assets", [])
         if not isinstance(assets, list):
             raise UpdateError(tr("GitHub 설치 파일 목록을 읽을 수 없습니다."))
-        asset = next((entry for name in preferred for entry in assets
+        asset = next((entry for name in asset_names(version) for entry in assets
                       if isinstance(entry, dict) and entry.get("name") == name
                       and entry.get("state", "uploaded") == "uploaded"), None)
         if asset is None:
-            raise UpdateError(tr("v{version} 릴리스에 Windows 설치 파일이 아직 없습니다. 나중에 다시 확인해 주세요.", version=version))
+            raise UpdateError(tr("v{version} 릴리스에 이 시스템용 설치 파일이 아직 없습니다. 나중에 다시 확인해 주세요.", version=version))
         digest = asset.get("digest")
         if digest is not None and (not isinstance(digest, str) or not digest.startswith("sha256:")):
             raise UpdateError(tr("지원하지 않는 설치 파일 해시 형식입니다."))
@@ -169,8 +172,7 @@ def check_for_update(current_version: str) -> ReleaseUpdate | None:
 
 
 def update_cache_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA")
-    return (Path(base) if base else Path.home() / ".cache") / "SCENE App" / "updates"
+    return user_folder("cache") / "SCENE App" / "updates"
 
 
 def download_update(update: ReleaseUpdate, *, cache_dir: Path | None = None,
@@ -178,7 +180,7 @@ def download_update(update: ReleaseUpdate, *, cache_dir: Path | None = None,
                     progress: Callable[[int, int], None] | None = None) -> Path:
     """Download and verify the installer, publishing it only after completion.
 
-    Progress runs on the caller's worker thread; put messages into the Tk queue.
+    Progress runs on the caller's worker thread; post messages to the interface.
     Cancelled/failed partials are deleted, never replacing a previously valid exe.
     """
     _validate_release(update)
@@ -242,7 +244,7 @@ def launch_installer(path: Path) -> subprocess.Popen:
     Inno wait for remaining files to be released during the normal app shutdown.
     """
     path = Path(path).resolve()
-    if sys.platform != "win32":
+    if not WINDOWS:
         raise UpdateError(tr("자동 설치는 Windows에서만 지원합니다."))
     if not _INSTALLER.fullmatch(path.name) or not path.is_file():
         raise UpdateError(tr("다운로드한 SCENE App 설치 파일을 찾을 수 없습니다."))

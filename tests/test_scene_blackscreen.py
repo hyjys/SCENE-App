@@ -1,12 +1,18 @@
 """Behavior checks for the production callbacks without covering the desktop."""
 
-import ctypes as C
-from ctypes import wintypes as W
-import unittest
+import sys
 import threading
 from types import SimpleNamespace
+import unittest
 from unittest.mock import Mock, patch
 
+import support  # noqa: F401 - chooses Qt's invisible platform
+
+if sys.platform != "win32":
+    raise unittest.SkipTest("The Win32 cover belongs to Windows; test_scene_cover has the other one.")
+
+import ctypes as C
+from ctypes import wintypes as W
 
 import scene_blackscreen as scene
 

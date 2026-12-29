@@ -1,45 +1,152 @@
 {
   "name": "FFmpeg",
   "version": "9.0.2-tas",
-  "build": "TAS-FFMPEG v9.0.2-1 win64 (shared)",
-  "platform": "windows-x86_64",
+  "build": "TAS-FFMPEG v9.0.2-1 (shared)",
   "license": "GPL-2.0-or-later",
-  "archive_url": "https://github.com/NevermindNilas/TAS-FFMPEG/releases/download/v9.0.2-1/tas-ffmpeg-9.0.2-win64.zip",
-  "archive_bytes": 35589460,
-  "archive_sha256": "02c6b86f35b0988e3428169d80b3da54da1cea9e45f86ddb1518a33d86fd2651",
-  "archive_root": "tas-ffmpeg-9.0.2-win64",
-  "files": {
-    "ffmpeg.exe": {
-      "bytes": 508928,
-      "sha256": "fda77f758f63fed98b9b0a26613371a068b4bcc692cbb3a94a7e0a4ee7e57699"
+  "platforms": {
+    "win32-x86_64": {
+      "archive_url": "https://github.com/NevermindNilas/TAS-FFMPEG/releases/download/v9.0.2-1/tas-ffmpeg-9.0.2-win64.zip",
+      "archive_bytes": 35589460,
+      "archive_sha256": "02c6b86f35b0988e3428169d80b3da54da1cea9e45f86ddb1518a33d86fd2651",
+      "archive_root": "tas-ffmpeg-9.0.2-win64",
+      "files": {
+        "ffmpeg.exe": {
+          "archive_member": "bin/ffmpeg.exe",
+          "bytes": 508928,
+          "sha256": "fda77f758f63fed98b9b0a26613371a068b4bcc692cbb3a94a7e0a4ee7e57699"
+        },
+        "avcodec-63.dll": {
+          "archive_member": "bin/avcodec-63.dll",
+          "bytes": 72132096,
+          "sha256": "e264b3e8cfa22e597430c0522b04beab3443e4efeed7634e42732eca2bbb803c"
+        },
+        "avdevice-63.dll": {
+          "archive_member": "bin/avdevice-63.dll",
+          "bytes": 151552,
+          "sha256": "3f91a935ff31070721ed081562f2e0d7267555c6755e97c1f4be6a829a788641"
+        },
+        "avfilter-12.dll": {
+          "archive_member": "bin/avfilter-12.dll",
+          "bytes": 13454848,
+          "sha256": "974945bb589f022e653a37fd3ddc35558136f73c9f2f1a71fc72e9e02022251e"
+        },
+        "avformat-63.dll": {
+          "archive_member": "bin/avformat-63.dll",
+          "bytes": 3943936,
+          "sha256": "6cf97347d655b17e8fea71402fc2c4098bb719b593fc027b912eb38c9d06a9ed"
+        },
+        "avutil-61.dll": {
+          "archive_member": "bin/avutil-61.dll",
+          "bytes": 2744320,
+          "sha256": "e734d82811cfe51e454afa9f39b37cbd828e4cc63276eb12137edc2b8cf98d73"
+        },
+        "swresample-7.dll": {
+          "archive_member": "bin/swresample-7.dll",
+          "bytes": 177152,
+          "sha256": "887bb4a13798235789ed2ad13487f105a803f3c0e9ee066ea0a387e72d1f7e48"
+        },
+        "swscale-10.dll": {
+          "archive_member": "bin/swscale-10.dll",
+          "bytes": 2302976,
+          "sha256": "621589a4a409716b81fe7d12b202e02660b71d135c5cbc95c8717c75be8c0403"
+        }
+      }
     },
-    "avcodec-63.dll": {
-      "bytes": 72132096,
-      "sha256": "e264b3e8cfa22e597430c0522b04beab3443e4efeed7634e42732eca2bbb803c"
+    "linux-x86_64": {
+      "archive_url": "https://github.com/NevermindNilas/TAS-FFMPEG/releases/download/v9.0.2-1/tas-ffmpeg-9.0.2-linux64.tar.xz",
+      "archive_bytes": 23002780,
+      "archive_sha256": "84f8df59aa4749d81914f75fd45e405b137754030d3e4ca95e9de15e0d2b6bd6",
+      "archive_root": "tas-ffmpeg-9.0.2-linux64",
+      "files": {
+        "bin/ffmpeg": {
+          "archive_member": "bin/ffmpeg",
+          "bytes": 444856,
+          "sha256": "128769f6fdaad9e9fbf96b0ce1f3c1aea6a9e7a7d53885823e81a26599f7574a"
+        },
+        "lib/libavcodec.so.63": {
+          "archive_member": "lib/libavcodec.so.63",
+          "bytes": 64770248,
+          "sha256": "514ce93fd50aa44292e765adce2b5d72c563a32fdc4ce7658cb5eeaa50f2e8d7"
+        },
+        "lib/libavdevice.so.63": {
+          "archive_member": "lib/libavdevice.so.63",
+          "bytes": 60240,
+          "sha256": "825a1419c8b2a54d216d6bf15c845f64996caddcef8f44312a83f892ee3b39c6"
+        },
+        "lib/libavfilter.so.12": {
+          "archive_member": "lib/libavfilter.so.12",
+          "bytes": 11550296,
+          "sha256": "3e54495c3cb21fd10e12f64709b1be6b3b792652dc9f8b9721e07e79edb3ed50"
+        },
+        "lib/libavformat.so.63": {
+          "archive_member": "lib/libavformat.so.63",
+          "bytes": 5851080,
+          "sha256": "d49d9b6bc48a6bff6e3fefa7602c1289ef7d275d6ebed80bcd351b8a5f60a531"
+        },
+        "lib/libavutil.so.61": {
+          "archive_member": "lib/libavutil.so.61",
+          "bytes": 1661736,
+          "sha256": "d25a0ca1b13bcfe0e4399ec9d27ab51dd56de8cf599a1751c1f5e443daa965bd"
+        },
+        "lib/libswresample.so.7": {
+          "archive_member": "lib/libswresample.so.7",
+          "bytes": 141648,
+          "sha256": "da058613b158fe2d626913a3f240329c81935c59564c5e46998d1dfb98976fc8"
+        },
+        "lib/libswscale.so.10": {
+          "archive_member": "lib/libswscale.so.10",
+          "bytes": 2284504,
+          "sha256": "1976217ac575cff93f61eebe84808fdcc2295ea177bce5c66d9469b2c039eaac"
+        }
+      }
     },
-    "avdevice-63.dll": {
-      "bytes": 151552,
-      "sha256": "3f91a935ff31070721ed081562f2e0d7267555c6755e97c1f4be6a829a788641"
-    },
-    "avfilter-12.dll": {
-      "bytes": 13454848,
-      "sha256": "974945bb589f022e653a37fd3ddc35558136f73c9f2f1a71fc72e9e02022251e"
-    },
-    "avformat-63.dll": {
-      "bytes": 3943936,
-      "sha256": "6cf97347d655b17e8fea71402fc2c4098bb719b593fc027b912eb38c9d06a9ed"
-    },
-    "avutil-61.dll": {
-      "bytes": 2744320,
-      "sha256": "e734d82811cfe51e454afa9f39b37cbd828e4cc63276eb12137edc2b8cf98d73"
-    },
-    "swresample-7.dll": {
-      "bytes": 177152,
-      "sha256": "887bb4a13798235789ed2ad13487f105a803f3c0e9ee066ea0a387e72d1f7e48"
-    },
-    "swscale-10.dll": {
-      "bytes": 2302976,
-      "sha256": "621589a4a409716b81fe7d12b202e02660b71d135c5cbc95c8717c75be8c0403"
+    "darwin-arm64": {
+      "archive_url": "https://github.com/NevermindNilas/TAS-FFMPEG/releases/download/v9.0.2-1/tas-ffmpeg-9.0.2-macos-arm64.tar.xz",
+      "archive_bytes": 38842692,
+      "archive_sha256": "77ccbed7cf5a99b3ea80b1ee99e0bfd645c26f27eb3e9c7b4141396b9790256d",
+      "archive_root": "tas-ffmpeg-9.0.2-macos-arm64",
+      "files": {
+        "bin/ffmpeg": {
+          "archive_member": "bin/ffmpeg",
+          "bytes": 446856,
+          "sha256": "1065c543981cc965cc7abbf4223200135fe03ad5cc9e507a8fb7791aeaace2d5"
+        },
+        "lib/libavcodec.63.dylib": {
+          "archive_member": "lib/libavcodec.63.dylib",
+          "bytes": 37949816,
+          "sha256": "77ae17f5d2eea24898e9395f5d0fed42d466d7f6db219cb3e86e34576a8d603f"
+        },
+        "lib/libavdevice.63.dylib": {
+          "archive_member": "lib/libavdevice.63.dylib",
+          "bytes": 75912,
+          "sha256": "beaaa9755aab5521b915f39cecb435821a713cbbbe0a17986bd589791f1dfb61"
+        },
+        "lib/libavfilter.12.dylib": {
+          "archive_member": "lib/libavfilter.12.dylib",
+          "bytes": 7664808,
+          "sha256": "9b798e8ff8b3d79dd2ca1eec2a79976e93c353af2aceeab3db8bfc1a3cec72d9"
+        },
+        "lib/libavformat.63.dylib": {
+          "archive_member": "lib/libavformat.63.dylib",
+          "bytes": 2657496,
+          "sha256": "cd54f5a1f47c5ec0f536cf2de6755ca729865a7994f80e2405c99d09458a5714"
+        },
+        "lib/libavutil.61.dylib": {
+          "archive_member": "lib/libavutil.61.dylib",
+          "bytes": 744840,
+          "sha256": "26e1ffea1435c1c3aeb2de22ce6dc34f231b26f131cfd09f45abf5724dc69124"
+        },
+        "lib/libswresample.7.dylib": {
+          "archive_member": "lib/libswresample.7.dylib",
+          "bytes": 120296,
+          "sha256": "6a1185a42633687d45e43351a0b8ebd24624c6439971b5ea24f2d7c4d4fa5e90"
+        },
+        "lib/libswscale.10.dylib": {
+          "archive_member": "lib/libswscale.10.dylib",
+          "bytes": 1234872,
+          "sha256": "5b58d0174c148f47c09924503078d5a516e48577f15ea5fbfd7e6ff46ccdf4e8"
+        }
+      }
     }
   },
   "notices": [

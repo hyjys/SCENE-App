@@ -5,50 +5,39 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-import tkinter as tk
 
-import customtkinter as ctk
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from backend import AppError
 from i18n import tr
 from scene_library import BACKUP_FOLDER, BGM, CATEGORIES, SFX, Replacement, bounded_number, file_signature
 from scene_loudness import (TARGET_RANGE, Loudness, Plan, Track, analyze, match_loudness, plan, suggested_target, undo)
-from scene_wave_view import Column, CueRow, CueTable, draw_overview, shorten
-from ui_theme import CATEGORY_COLORS, CATEGORY_LABELS, CATEGORY_TINTS, CATEGORY_WAVES, MUTED, TEXT, button, font, label
+from scene_wave_view import Column, CueRow, CueTable, draw_overview, write
+from ui_theme import (CATEGORY_COLORS, CATEGORY_LABELS, CATEGORY_TINTS, CATEGORY_WAVES, MUTED, TEXT, Button, Card, Entry, LineLabel,
+                      arrange, column, label, row, set_text_color)
 
 
-class _Group:
+class _Group(Card):
     """Controls for one category: its target loudness and its convert button."""
 
-    def __init__(self, parent, column: int, category: str, panel: LoudnessPanel) -> None:
+    def __init__(self, category: str, panel: LoudnessPanel) -> None:
+        super().__init__(CATEGORY_TINTS[category])
         self.category, self.panel = category, panel
         self.chosen = False  # Whether the operator typed a target.
-        card = ctk.CTkFrame(parent, fg_color=CATEGORY_TINTS[category], corner_radius=8)
-        card.grid(row=0, column=column, sticky="ew", padx=(0, 5) if column == 0 else (5, 0))
-        card.columnconfigure(1, weight=1)
-        self.title_var = tk.StringVar(card)
-        title = label(card, textvariable=self.title_var, size=14, bold=True)
-        title.configure(text_color=CATEGORY_COLORS[category])
-        title.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(8, 0))
-        self.summary_var = tk.StringVar(card)
-        label(card, textvariable=self.summary_var, muted=True, size=12).grid(row=1, column=0, columnspan=2, sticky="ew", padx=12)
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(4, 10))
-        label(row, text=tr("목표 음량"), size=12).pack(side="left", padx=(0, 6))
-        self.target_var = tk.StringVar(card)
-        self.entry = ctk.CTkEntry(row, textvariable=self.target_var, width=66, height=28, font=font(12))
-        self.entry.pack(side="left")
-        self.entry.bind("<KeyRelease>", self._typed)
-        label(row, text="LUFS", size=12, muted=True).pack(side="left", padx=(4, 6))
-        self.auto_button = button(row, text=tr("자동"), compact=True, width=54, command=self.suggest)
-        self.auto_button.pack(side="left")
-        self.match_button = button(row, text=tr("{category}끼리 맞추기", category=CATEGORY_LABELS[category]), accent=True,
-                                   compact=True, width=130, command=lambda: panel.match(category))
-        color = CATEGORY_COLORS[category]
-        self.match_button.configure(fg_color=color, hover_color=color)
-        self.match_button.pack(side="right")
+        self.title = LineLabel(size=14, bold=True)
+        set_text_color(self.title, CATEGORY_COLORS[category])
+        self.summary = LineLabel(muted=True, size=12)
+        self.entry = Entry(width=66)
+        self.entry.textEdited.connect(self._typed)
+        self.auto_button = Button(tr("자동"), self.suggest, compact=True)
+        self.match_button = Button(tr("{category}끼리 맞추기", category=CATEGORY_LABELS[category]), lambda: panel.match(category),
+                                   compact=True, tag=category, width=130)
+        self.setLayout(column(self.title, self.summary, row(label(tr("목표 음량"), size=12), self.entry, label("LUFS", size=12, muted=True),
+                                                           self.auto_button, 1, self.match_button), margins=(12, 8, 12, 10), spacing=4))
 
-    def _typed(self, _event=None) -> None:
+    def _typed(self, _text: str) -> None:
         self.chosen = True
         self.panel.refresh()
 
@@ -56,52 +45,39 @@ class _Group:
         """Return to the group's middle loudness, which changes the fewest files."""
         self.chosen = False
         target = suggested_target(self.panel.group(self.category))
-        self.target_var.set("" if target is None else f"{target:g}")
+        self.entry.setText("" if target is None else f"{target:g}")
         self.panel.refresh()
 
     def target(self) -> float | None:
         try:
-            return bounded_number(self.target_var.get(), tr("목표 음량"), *TARGET_RANGE)
+            return bounded_number(self.entry.text(), tr("목표 음량"), *TARGET_RANGE)
         except AppError:
             return None
 
 
-class LoudnessPanel(ctk.CTkFrame):
+class LoudnessPanel(QWidget):
     """Shows every cue on the same scale, before and after matching its group."""
 
-    def __init__(self, parent, workspace) -> None:
-        super().__init__(parent, fg_color="transparent")
+    def __init__(self, workspace) -> None:
+        super().__init__()
         self.workspace = workspace
         self.tracks: dict[Path, Track] = {}
         self._measured: dict[tuple[Path, tuple[int, int]], Loudness] = {}
         self._plans: dict[Path, Plan | None] = {}
         self._history: list[list[Replacement]] = []
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-        cards = ctk.CTkFrame(self, fg_color="transparent")
-        cards.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        cards.columnconfigure((0, 1), weight=1, uniform="cards")
-        self.groups = {category: _Group(cards, index, category, self) for index, category in enumerate(CATEGORIES)}
-        self.table = CueTable(self, on_tag=workspace.tag, row_height=44, columns=(
-            Column(tr("지금 음파"), 190, lambda canvas, row, box: self._draw_wave(canvas, row, box, False)),
-            Column(tr("맞춘 뒤"), 190, lambda canvas, row, box: self._draw_wave(canvas, row, box, True)),
+        self.groups = {category: _Group(category, self) for category in CATEGORIES}
+        self.table = CueTable(on_tag=workspace.tag, row_height=44, columns=(
+            Column(tr("지금 음파"), 190, lambda painter, row, box: self._draw_wave(painter, row, box, False)),
+            Column(tr("맞춘 뒤"), 190, lambda painter, row, box: self._draw_wave(painter, row, box, True)),
             Column(tr("음량 (LUFS)"), 90, self._draw_level),
             Column(tr("변화"), 76, self._draw_change),
             Column(tr("상태"), 176, self._draw_status)))
-        self.table.grid(row=1, column=0, sticky="nsew")
-        footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.grid(row=2, column=0, sticky="ew", pady=(6, 4))
-        footer.columnconfigure(0, weight=1)
-        note = label(footer, muted=True, size=12, justify="left", wraplength=560,
-                     text=tr("같은 딱지끼리 들리는 크기(LUFS)를 맞춰 MP3로 변환합니다. 원본은 {folder} 폴더에 보관하고, 기존 증폭 설정은 100%로 되돌립니다.",
-                             folder=BACKUP_FOLDER))
-        note.grid(row=0, column=0, sticky="ew")
-        footer.bind("<Configure>", lambda event: note.configure(
-            wraplength=max(200, event.width / self._get_widget_scaling() - 270)), add="+")
-        self.measure_button = button(footer, text=tr("음량 다시 분석"), compact=True, width=120, command=lambda: self.measure(True))
-        self.measure_button.grid(row=0, column=1, padx=6)
-        self.undo_button = button(footer, text=tr("마지막 맞추기 되돌리기"), compact=True, width=150, command=self.undo)
-        self.undo_button.grid(row=0, column=2)
+        note = label(tr("같은 딱지끼리 들리는 크기(LUFS)를 맞춰 MP3로 변환합니다. 원본은 {folder} 폴더에 보관하고, 기존 증폭 설정은 100%로 되돌립니다.",
+                        folder=BACKUP_FOLDER), muted=True, size=12, wrap=True)
+        self.measure_button = Button(tr("음량 다시 분석"), lambda: self.measure(True), compact=True)
+        self.undo_button = Button(tr("마지막 맞추기 되돌리기"), self.undo, compact=True)
+        arrange(QVBoxLayout(self), row(*((group, 1) for group in self.groups.values()), spacing=10), (self.table, 1),
+                row((note, 1), self.measure_button, self.undo_button), spacing=8)
 
     # Measurements -------------------------------------------------------------
 
@@ -119,7 +95,7 @@ class LoudnessPanel(ctk.CTkFrame):
         order = {BGM: 0, SFX: 1, None: 2}
         rows = [CueRow(path, workspace.categories[path], self._place(path))
                 for path in sorted(workspace.tracks, key=lambda path: order[workspace.categories[path]])]
-        self.table.show(rows, tr("음원 파일이 없습니다.") if workspace.folder else tr("공연 음향 폴더를 선택하세요."))
+        self.table.show_rows(rows, tr("음원 파일이 없습니다.") if workspace.folder else tr("공연 음향 폴더를 선택하세요."))
         for group in self.groups.values():
             if not group.chosen:
                 group.suggest()
@@ -174,7 +150,7 @@ class LoudnessPanel(ctk.CTkFrame):
                 self.tracks[track.path] = replace(self.tracks[track.path], error=track.error)
         self.show_tracks()
         failed = sum(bool(track.error) for track, _signature in results)
-        self.workspace.status_var.set(
+        self.workspace.status.setText(
             tr("음량 분석 완료 · 읽지 못한 파일 {count}개", count=failed) if failed else tr("음량 분석 완료"))
 
     # Plan ---------------------------------------------------------------------
@@ -188,7 +164,7 @@ class LoudnessPanel(ctk.CTkFrame):
             self._plans[path] = plan(track, target) if target is not None else None
         for category, group in self.groups.items():
             tracks = self.group(category)
-            group.title_var.set(tr("{category} {count}개", category=CATEGORY_LABELS[category], count=len(tracks)))
+            group.title.setText(tr("{category} {count}개", category=CATEGORY_LABELS[category], count=len(tracks)))
             levels = [track.loudness.level for track in tracks if track.measurable]
             if targets[category] is None and group.chosen:
                 summary = tr("{minimum}~{maximum} LUFS 범위로 입력하세요.", minimum=f"{TARGET_RANGE[0]:g}", maximum=f"{TARGET_RANGE[1]:g}")
@@ -197,8 +173,8 @@ class LoudnessPanel(ctk.CTkFrame):
                              high=f"{max(levels):.1f}", count=len(self._pending(category)))
             else:
                 summary = tr("분석한 음원이 없습니다.")
-            group.summary_var.set(summary)
-        self.table.redraw_soon()
+            group.summary.setText(summary)
+        self.table.refresh()
         self.update_controls()
 
     def _pending(self, category: str) -> list[Plan]:
@@ -207,14 +183,14 @@ class LoudnessPanel(ctk.CTkFrame):
 
     def update_controls(self) -> None:
         busy, working = self.workspace.busy, self.workspace.working
-        self.table.redraw_soon()
+        self.table.refresh()
         for category, group in self.groups.items():
             ready = bool(self.group(category)) and not busy
             for control in (group.entry, group.auto_button):
-                control.configure(state="normal" if ready else "disabled")
-            group.match_button.configure(state="normal" if self._pending(category) and not working else "disabled")
-        self.measure_button.configure(state="normal" if self.tracks and not working else "disabled")
-        self.undo_button.configure(state="normal" if self._history and not working else "disabled")
+                control.setEnabled(ready)
+            group.match_button.setEnabled(bool(self._pending(category)) and not working)
+        self.measure_button.setEnabled(bool(self.tracks) and not working)
+        self.undo_button.setEnabled(bool(self._history) and not working)
 
     # Conversion ---------------------------------------------------------------
 
@@ -247,7 +223,7 @@ class LoudnessPanel(ctk.CTkFrame):
             # Matching must not move the target that the group was matched to.
             group.chosen = True
             self.workspace.reload()
-            self.workspace.status_var.set(tr("{category} {count}개의 음파 크기를 맞췄습니다. 원본은 {folder} 폴더에 있습니다.",
+            self.workspace.status.setText(tr("{category} {count}개의 음파 크기를 맞췄습니다. 원본은 {folder} 폴더에 있습니다.",
                                              category=name, count=len(finished), folder=BACKUP_FOLDER))
 
         self.workspace.start(lambda batch: match_loudness(plans, target, batch), done,
@@ -263,7 +239,7 @@ class LoudnessPanel(ctk.CTkFrame):
         def done(problems: list[str]) -> None:
             self._history.pop()
             self.workspace.reload()
-            self.workspace.status_var.set(tr("{count}개를 맞추기 전 원본으로 되돌렸습니다.", count=len(changes) - len(problems)))
+            self.workspace.status.setText(tr("{count}개를 맞추기 전 원본으로 되돌렸습니다.", count=len(changes) - len(problems)))
             if problems:
                 self.workspace.on_error("\n".join(problems))
 
@@ -271,35 +247,29 @@ class LoudnessPanel(ctk.CTkFrame):
 
     # Table cells --------------------------------------------------------------
 
-    def _draw_wave(self, canvas: tk.Canvas, row: CueRow, box, after: bool) -> None:
+    def _draw_wave(self, painter: QPainter, row: CueRow, box: QRectF, after: bool) -> None:
         track, item = self.tracks.get(row.path), self._plans.get(row.path)
         if track is None or track.loudness is None or (after and item is None):
             return
-        left, top, right, bottom = box
-        gap = self.table.px(4)
-        gain = 10 ** (item.gain / 20) if after and item is not None and not item.skip else 1.0
-        draw_overview(canvas, track.loudness.shape, gain, (left + gap, top + gap, right - gap, bottom - gap),
-                      CATEGORY_WAVES[row.category])
+        gain = 10 ** (item.gain / 20) if after and not item.skip else 1.0
+        draw_overview(painter, track.loudness.shape, gain, box.adjusted(4, 4, -4, -4), CATEGORY_WAVES[row.category])
 
-    def _text(self, canvas: tk.Canvas, box, text: str, color: str = TEXT, *, bold: bool = False) -> None:
-        left, top, right, bottom = box
-        face = self.table.text_font(12, "bold" if bold else "normal")
-        canvas.create_text((left + right) / 2, (top + bottom) / 2, fill=color, font=face,
-                           text=shorten(text, face, right - left - self.table.px(6)))
+    @staticmethod
+    def _text(painter: QPainter, box: QRectF, text: str, color: str = TEXT, *, bold: bool = False) -> None:
+        write(painter, box.adjusted(3, 0, -3, 0), text, color, 12, bold=bold, align=Qt.AlignmentFlag.AlignCenter)
 
-    def _draw_level(self, canvas: tk.Canvas, row: CueRow, box) -> None:
+    def _draw_level(self, painter: QPainter, row: CueRow, box: QRectF) -> None:
         track = self.tracks.get(row.path)
         if track is not None and track.measurable:
-            self._text(canvas, box, f"{track.loudness.level:.1f}", bold=True)
+            self._text(painter, box, f"{track.loudness.level:.1f}", bold=True)
 
-    def _draw_change(self, canvas: tk.Canvas, row: CueRow, box) -> None:
+    def _draw_change(self, painter: QPainter, row: CueRow, box: QRectF) -> None:
         item = self._plans.get(row.path)
         if item is not None and not item.skip:
-            self._text(canvas, box, f"{item.gain:+.1f} dB", CATEGORY_COLORS[row.category])
+            self._text(painter, box, f"{item.gain:+.1f} dB", CATEGORY_COLORS[row.category])
 
-    def _draw_status(self, canvas: tk.Canvas, row: CueRow, box) -> None:
-        text, color = self.status(row.path)
-        self._text(canvas, box, text, color)
+    def _draw_status(self, painter: QPainter, row: CueRow, box: QRectF) -> None:
+        self._text(painter, box, *self.status(row.path))
 
     def status(self, path: Path) -> tuple[str, str]:
         track, item = self.tracks.get(path), self._plans.get(path)
@@ -318,7 +288,7 @@ class LoudnessPanel(ctk.CTkFrame):
         if item.skip:
             if track.amplification != 100:
                 return tr("증폭 {percent}% → 100%", percent=f"{track.amplification:g}"), TEXT
-            return tr("✓ 맞음"), "#15803d"
+            return tr("맞음"), "#15803d"
         if item.limited:
             needed = self.groups[track.category].target() - track.loudness.level
             return (tr("한계까지만 키움") if item.gain < needed - .05 else tr("변환 예정 · 피크 제한")), "#b45309"

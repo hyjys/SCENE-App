@@ -1,12 +1,10 @@
-"""Clocked, letterboxed FFmpeg video output to a secondary Windows monitor.
+"""Clocked, letterboxed FFmpeg video output to a secondary display.
 
 Each playback owns its processes and PCM audio. Every seek gets a fresh decoder
-queue; stale workers never touch newer playback. Tk and MCI stay on Tk's thread.
+queue; stale workers never touch newer playback or the interface.
 """
 from __future__ import annotations
 
-import ctypes
-from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 import queue
@@ -15,16 +13,17 @@ import subprocess
 import tempfile
 import threading
 import time
-import tkinter as tk
 import wave
 
-from PIL import Image, ImageEnhance, ImageOps, ImageTk
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import QWidget
 
 from backend import AppError, _creation_flags, _executable
 from i18n import tr
-from scene_audio import MciPlayer
-from scene_blackscreen import choose_secondary, list_monitors
+from scene_displays import choose_secondary, cover_window, list_monitors, show_on
 from scene_library import bounded_number
+from scene_player import PcmPlayer
 
 FPS = 25
 
@@ -103,7 +102,7 @@ def _prepare(session):
     try:
         audio = session.folder / "sound.wav"
         with tempfile.TemporaryFile() as diagnostics:
-            process = _spawn(session, [str(_executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "info", "-nostdin", "-y",
+            process = _spawn(session, [str(_executable("ffmpeg")), "-hide_banner", "-loglevel", "info", "-nostdin", "-y",
                                       "-i", str(session.path), "-map", "0:a:0?", "-vn", "-c:a", "pcm_s16le",
                                       "-ar", "44100", "-ac", "2", str(audio)],
                              stdout=subprocess.DEVNULL, stderr=diagnostics)
@@ -143,7 +142,7 @@ def _decode(session, job):
         w, h = session.size
         filters = f"fps={FPS},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
         with tempfile.TemporaryFile() as diagnostics:
-            command = [str(_executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "error", "-nostdin",
+            command = [str(_executable("ffmpeg")), "-hide_banner", "-loglevel", "error", "-nostdin",
                        "-ss", f"{job.offset:.6f}", "-i", str(session.path), "-map", "0:v:0", "-an",
                        "-vf", filters, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
             process = _spawn(session, command, job, stdout=subprocess.PIPE, stderr=diagnostics)
@@ -175,7 +174,7 @@ def _decode(session, job):
 
 
 def _cleanup(session):
-    # Joins and exact-file cleanup happen off Tk after cancellation releases
+    # Joins and exact-file cleanup happen off the interface after cancellation releases
     # decoder backpressure. Only this session's temporary directory is touched.
     for thread in session.threads:
         if thread is not threading.current_thread():
@@ -191,12 +190,44 @@ def _cleanup(session):
         pass
 
 
+class ProjectorWindow(QWidget):
+    """Shows the current frame, dimmed while a fade runs, on black."""
+
+    def __init__(self, on_close) -> None:
+        super().__init__()
+        self._on_close = on_close
+        self._frame: QImage | None = None
+        self._opacity = 1.0
+        cover_window(self)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+
+    def show_frame(self, frame: QImage | None, opacity: float) -> None:
+        self._frame, self._opacity = frame, opacity
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("black"))
+        if self._frame is None or self._opacity <= 0:
+            return
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setOpacity(self._opacity)
+        # A monitor resolution/aspect change must not stretch the picture.
+        size = self._frame.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        corner = QPoint((self.width() - size.width()) // 2, (self.height() - size.height()) // 2)
+        painter.drawImage(QRect(corner, size), self._frame)
+
+    def closeEvent(self, event) -> None:
+        event.ignore()
+        self._on_close()
+
+
 class ProjectorController:
-    def __init__(self, root, on_status=None, *, clock=None, player_factory=None):
-        self.root = root
+    def __init__(self, scheduler, on_status=None, *, clock=None, player_factory=None):
+        self.scheduler = scheduler
         self.on_status = on_status or (lambda value: None)
         self.clock = clock or time.monotonic
-        self.player = (player_factory or MciPlayer)()
+        self.player = (player_factory or PcmPlayer)()
         self.window = None
         self.path = None
         self._session = self._job = None
@@ -211,7 +242,7 @@ class ProjectorController:
         self._monitor = None
         self.volume, self.opacity = 100.0, 1.0
         self.held_black = False
-        self._photo = self._last_image = None
+        self._last_image = None
 
     @property
     def running(self):
@@ -241,27 +272,13 @@ class ProjectorController:
         state = "stopped" if not self.running else "black" if self.held_black else "paused" if self._paused_at is not None else "preparing" if self._started is None else "playing"
         return {"state": state, "position": self.position, "duration": self.duration, "volume": self.volume}
 
-    def _place_window(self, window, target):
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-        user32.GetAncestor.restype = wintypes.HWND
-        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                        ctypes.c_int, ctypes.c_int, wintypes.UINT]
-        user32.SetWindowPos.restype = wintypes.BOOL
-        # winfo_id may be Tk's client HWND; move its outer root in physical
-        # monitor coordinates, including negative origins and mixed DPI.
-        hwnd = user32.GetAncestor(window.winfo_id(), 2) or window.winfo_id()
-        if not user32.SetWindowPos(hwnd, wintypes.HWND(-1), target.left, target.top,
-                                  target.right - target.left, target.bottom - target.top, 0x0040 | 0x0010):
-            raise ctypes.WinError(ctypes.get_last_error())
-
     def play(self, path):
         path = Path(path).resolve()
         if not path.is_file():
             raise AppError(tr("영상 파일을 찾을 수 없습니다.\n{path}", path=path))
         target = choose_secondary(list_monitors())
         if target is None:
-            raise AppError(tr("보조 화면을 연결하고 Windows 화면 모드를 '확장'으로 설정하세요."))
+            raise AppError(tr("보조 화면을 연결하고 화면 모드를 ‘확장’으로 설정하세요."))
         if self.running and self.path == path:
             self.resume()
             return
@@ -277,18 +294,8 @@ class ProjectorController:
         size = (max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2))
         session = self._session = _Session(path, size, Path(tempfile.mkdtemp(prefix="scene-projector-")))
         try:
-            window = self.window = tk.Toplevel(self.root)
-            window.configure(background="black")
-            window.overrideredirect(True)
-            window.attributes("-topmost", True)
-            window.update_idletasks()
-            self._place_window(window, target)
-            self.surface = tk.Label(window, bg="black", bd=0)
-            self.surface.pack(fill="both", expand=True)
-            window.bind("<Escape>", lambda _event: self.stop())
-            window.bind("<Alt-F4>", lambda _event: self.stop())
-            window.protocol("WM_DELETE_WINDOW", self.stop)
-            self._screen_size = (w, h)
+            self.window = ProjectorWindow(self.stop)
+            show_on(self.window, target)
             self._next_monitor_check = self.clock() + 1
             thread = threading.Thread(target=_prepare, args=(session,), name="scene-video-audio", daemon=True)
             session.threads.append(thread)
@@ -319,7 +326,7 @@ class ProjectorController:
 
     def _schedule_tick(self):
         generation = self._generation
-        self._timer = self.root.after(15, lambda: self._tick(generation))
+        self._timer = self.scheduler.after(15, lambda: self._tick(generation))
 
     def _start_playback(self):
         session = self._session
@@ -354,8 +361,7 @@ class ProjectorController:
                     return
                 if target != self._monitor:
                     self._monitor = target
-                    self._screen_size = (target.right - target.left, target.bottom - target.top)
-                    self._place_window(self.window, target)
+                    show_on(self.window, target)
                 self._next_monitor_check = self.clock() + 1
             while True:
                 try:
@@ -389,7 +395,9 @@ class ProjectorController:
                         return
                 if when > self.position + .003:
                     break
-                image = Image.frombytes("RGB", self._session.size, data)
+                width, height = self._session.size
+                # A copy of its own: Qt does not keep ``data`` alive, and draws this format fastest.
+                image = QImage(data, width, height, width * 3, QImage.Format.Format_RGB888).convertToFormat(QImage.Format.Format_RGB32)
                 self._pending = None
                 if self._paused_at is not None:
                     break
@@ -403,16 +411,8 @@ class ProjectorController:
         self._schedule_tick()
 
     def _draw(self):
-        if self._last_image is None or not self.running:
-            return
-        frame = self._last_image
-        if self.opacity < .999:
-            frame = ImageEnhance.Brightness(frame).enhance(self.opacity)
-        if frame.size != self._screen_size:
-            # A monitor resolution/aspect change must not stretch the picture.
-            frame = ImageOps.pad(frame, self._screen_size, method=Image.Resampling.BILINEAR, color="black")
-        self._photo = ImageTk.PhotoImage(frame, master=self.window)
-        self.surface.configure(image=self._photo)
+        if self._last_image is not None and self.running:
+            self.window.show_frame(self._last_image, self.opacity)
 
     def pause(self):
         if self.running and self._paused_at is None:
@@ -472,10 +472,7 @@ class ProjectorController:
         self._fade_generation += 1
         self._fade_spec = None
         if self._fade_timer is not None:
-            try:
-                self.root.after_cancel(self._fade_timer)
-            except tk.TclError:
-                pass
+            self.scheduler.after_cancel(self._fade_timer)
             self._fade_timer = None
 
     def fade(self, seconds, start, end):
@@ -513,7 +510,7 @@ class ProjectorController:
                 self.opacity = value / 100
                 self._draw()
                 if fraction < 1:
-                    self._fade_timer = self.root.after(25, step)
+                    self._fade_timer = self.scheduler.after(25, step)
                 elif end == 0:
                     self.pause()
                     self.held_black = True
@@ -528,10 +525,7 @@ class ProjectorController:
         self._generation += 1
         self._cancel_fade()
         if self._timer is not None:
-            try:
-                self.root.after_cancel(self._timer)
-            except tk.TclError:
-                pass
+            self.scheduler.after_cancel(self._timer)
             self._timer = None
         session, self._session = self._session, None
         self._job = None
@@ -550,9 +544,10 @@ class ProjectorController:
             self.player.close()
             self._audio_open = False
         if self.window:
-            self.window.destroy()
+            self.window.hide()
+            self.window.deleteLater()
             self.window = None
-        self._photo = self._last_image = None
+        self._last_image = None
         self._started = self._paused_at = self._pending = None
         self._offset = 0
         self._audio_clock_end = None

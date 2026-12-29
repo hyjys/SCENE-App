@@ -3,25 +3,28 @@
 from __future__ import annotations
 
 import ctypes
-import locale
 import sys
+
+from PySide6.QtCore import QLocale
 
 
 def _windows_ui_language() -> int:
     return int(ctypes.windll.kernel32.GetUserDefaultUILanguage())
 
 
+def _system_language() -> str:
+    """The first interface language chosen in the system; macOS apps get no LANG variable."""
+    return next(iter(QLocale.system().uiLanguages()), "")
+
+
 def detect_language() -> str:
-    """Use Windows display language, rather than regional date/number settings."""
+    """Use the display language, rather than regional date/number settings."""
     if sys.platform == "win32":
         try:
             return "ko" if _windows_ui_language() & 0x3FF == 0x12 else "en"
         except (AttributeError, OSError):
             pass
-    try:
-        language = locale.getlocale()[0] or ""
-    except (ValueError, TypeError):
-        language = ""
+    language = _system_language()
     primary = language.lower().replace("-", "_").split("_", 1)[0]
     return "ko" if primary in {"ko", "korean"} else "en"
 
@@ -34,7 +37,7 @@ _english: dict[str, str] = {
     "{name} 파일을 찾을 수 없습니다.\n배포본의 폴더 구성을 그대로 유지해 주세요:\n{directory}": "Cannot find {name}.\nKeep the application's folders as they were distributed:\n{directory}",
     "올바른 http:// 또는 https:// 동영상 링크를 입력해 주세요.": "Enter a valid http:// or https:// media URL.",
     "경고: {message}": "Warning: {message}",
-    "내장 JavaScript 런타임(Deno)을 실행할 수 없습니다.\n앱을 다시 빌드하거나 정상적인 sceneapp.exe로 교체해 주세요.": "The bundled JavaScript runtime (Deno) cannot run.\nRebuild the application or replace it with a working release executable.",
+    "내장 JavaScript 런타임(Deno)을 실행할 수 없습니다.\n앱을 다시 설치하거나 정상적인 배포본으로 교체해 주세요.": "The bundled JavaScript runtime (Deno) cannot run.\nReinstall the application or replace it with a working release.",
     "재생목록 전체 대신 개별 동영상 링크를 입력해 주세요.": "Enter a single video URL instead of a playlist.",
     "내장 오디오는 제외": "Embedded audio excluded",
     "다운로드할 수 있는 오디오/비디오 형식을 찾지 못했습니다.": "No downloadable audio or video formats were found.",

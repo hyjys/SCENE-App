@@ -1,6 +1,6 @@
 """A show's sound folder: cue order, BGM/SFX tags, per-file settings, safe replacement.
 
-Everything here is plain file work without Tk, so the stage list, the editor and
+Everything here is plain file work without an interface, so the stage list, the editor and
 their workers share one definition of a cue. Per-file values live in each
 directory's ``.scene-audio.json`` and are keyed by filename.
 """

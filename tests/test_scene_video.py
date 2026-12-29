@@ -15,15 +15,14 @@ import uuid
 from i18n import set_language
 import backend
 import scene_video as video
-from support import FFMPEG, link_ffmpeg
+from support import FFMPEG, NO_WINDOW, link_tool
 
-# Messages are asserted in Korean, whatever language Windows displays.
+# Messages are asserted in Korean, whatever language the system displays.
 set_language("ko")
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_ROOT = ROOT / ".test-work"
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class RecordingRunner(backend.ProcessRunner):
@@ -141,7 +140,7 @@ class VideoSelectionTests(unittest.TestCase):
             self.assertEqual(command[command.index("-q:a") + 1], "2")
             self.assertIn("0:a:0?", command)
             self.assertIn("+faststart", command)
-            for encoder in ("h264_amf", "h264_nvenc", "h264_qsv"):
+            for encoder in ("h264_amf", "h264_nvenc", "h264_qsv", "h264_videotoolbox"):
                 gpu = video.video_command(Path("source.mp4"), Path("audio.m4a"), Path("out.mp4"),
                                           {"video_encoder": encoder})
                 self.assertEqual(gpu[gpu.index("-c:v") + 1], encoder)
@@ -164,7 +163,7 @@ class VideoConversionIntegrationTests(unittest.TestCase):
         cls.workspace.mkdir()
         cls.directory_patch = None
         try:
-            cls.ffmpeg = str(link_ffmpeg(cls.workspace))
+            cls.ffmpeg = str(link_tool(cls.workspace, "ffmpeg"))
             cls.fixtures = cls.workspace / "fixtures"
             cls.fixtures.mkdir()
             cls.source = cls.fixtures / "외부 원본 영상.mkv"

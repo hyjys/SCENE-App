@@ -16,18 +16,19 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 import uuid
 
 import backend
 import i18n
-from support import FFMPEG, link_ffmpeg
+from scene_platform import process_running
+from support import FFMPEG, NO_WINDOW, link_tool
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_ROOT = ROOT / ".test-work"
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def setUpModule():
@@ -75,9 +76,9 @@ class LocalMediaTests(unittest.TestCase):
         cls.server = None
         cls.directory_patch = None
         try:
-            cls.ffmpeg = str(link_ffmpeg(cls.workspace))
-            if (ROOT / "vendor" / "deno.exe").is_file():
-                os.link(ROOT / "vendor" / "deno.exe", cls.workspace / "vendor" / "deno.exe")
+            cls.ffmpeg = str(link_tool(cls.workspace, "ffmpeg"))
+            if backend.tool_path("deno").is_file():
+                link_tool(cls.workspace, "deno")
             cls.fixtures = cls.workspace / "fixtures"
             cls.fixtures.mkdir()
             command = [cls.ffmpeg, "-hide_banner", "-loglevel", "error",
@@ -227,8 +228,8 @@ class ErrorAndProcessTests(unittest.TestCase):
 
     def test_missing_ffmpeg_has_useful_error(self):
         with patch.object(backend, "app_dir", return_value=ROOT / ".test-work" / "missing-sidecars"):
-            with self.assertRaisesRegex(backend.AppError, "ffmpeg.exe"):
-                backend._executable("ffmpeg.exe")
+            with self.assertRaisesRegex(backend.AppError, "ffmpeg"):
+                backend._executable("ffmpeg")
 
     def test_subprocess_failure_preserves_error_detail(self):
         runner = RecordingRunner()
@@ -259,10 +260,32 @@ class ErrorAndProcessTests(unittest.TestCase):
             runner.cancel()
             thread.join(timeout=8)
 
-    def test_frozen_executable_directory_is_used(self):
-        fake_exe = ROOT / ".test-work" / "relocated" / "gui-yt-dlp.exe"
-        with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(fake_exe)):
-            self.assertEqual(backend.app_dir(), fake_exe.resolve().parent)
+    @unittest.skipIf(sys.platform == "win32", "taskkill ends process trees on Windows")
+    def test_cancelling_ends_what_the_program_started_too(self):
+        script = "import subprocess, sys, time; p = subprocess.Popen(['sleep', '60']); print(p.pid, flush=True); time.sleep(60)"
+        children, runner = [], None
+
+        def note(kind, payload):
+            if kind == "log":
+                children.append(int(payload))
+                runner.cancel()
+
+        runner = backend.ProcessRunner(note)
+        with self.assertRaises(backend.Cancelled):
+            runner.run([sys.executable, "-c", script])
+        deadline = time.monotonic() + 5
+        while process_running(children[0]) and time.monotonic() < deadline:
+            time.sleep(.02)
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(children[0])], capture_output=True, text=True).stdout.strip()
+        self.assertIn(state[:1], ("", "Z"))
+
+    def test_files_are_found_beside_the_code_and_saved_where_the_app_may_write(self):
+        self.assertEqual(backend.app_dir(), ROOT)
+        self.assertEqual(backend.downloads_dir(), ROOT / "Downloads")
+        with patch.object(backend, "COMPILED", True), patch.object(backend, "WINDOWS", False):
+            self.assertEqual(backend.downloads_dir(), Path.home() / "Downloads" / "SCENE App")
+        with patch.object(backend, "COMPILED", True), patch.object(backend, "WINDOWS", True):
+            self.assertEqual(backend.downloads_dir(), ROOT / "Downloads")
 
 
 class ModuleApiTests(unittest.TestCase):
@@ -360,52 +383,30 @@ class JsRuntimeTests(unittest.TestCase):
     def tearDown(self):
         backend._js_runtime_args.cache_clear()
 
-    def test_source_bundled_deno_is_preferred_over_system_node(self):
-        bundled = ROOT / "vendor" / "deno.exe"
-        with patch.object(sys, "frozen", False, create=True), \
-                patch.object(backend, "app_dir", return_value=ROOT), \
-                patch.object(backend, "_runtime_is_supported", return_value=True) as supported, \
+    def test_bundled_deno_is_used_without_searching_the_system(self):
+        bundled = backend.tool_path("deno")
+        with patch.object(backend, "_runtime_is_supported", return_value=True) as supported, \
                 patch.object(backend.shutil, "which", side_effect=AssertionError("Node search must not run")):
             args = backend._js_runtime_args()
         self.assertEqual(args, ["--no-js-runtimes", "--js-runtimes", f"deno:{bundled}"])
         supported.assert_called_once_with(bundled, "deno")
 
-    def test_frozen_uses_embedded_deno_without_path_or_node(self):
-        deno_source = ROOT / "vendor" / "deno.exe"
-        if not deno_source.is_file():
-            self.skipTest("vendor/deno.exe is required for the bundled runtime integration test")
-        TEST_ROOT.mkdir(exist_ok=True)
-        workspace = TEST_ROOT / ("runtime-" + uuid.uuid4().hex)
-        runtime_dir = workspace / "bundle" / "runtime"
-        runtime_dir.mkdir(parents=True)
-        embedded = runtime_dir / "deno.exe"
-        os.link(deno_source, embedded)
-        try:
-            with patch.object(sys, "frozen", True, create=True), \
-                    patch.object(sys, "_MEIPASS", str(workspace / "bundle"), create=True), \
-                    patch.object(sys, "executable", str(workspace / "app" / "gui-yt-dlp.exe")), \
-                    patch.object(backend, "app_dir", return_value=workspace / "app"), \
-                    patch.dict(os.environ, {"PATH": ""}), \
-                    patch.object(backend.shutil, "which", side_effect=AssertionError("Node search must not run")):
-                args = backend._js_runtime_args()
-            self.assertEqual(args, ["--no-js-runtimes", "--js-runtimes", f"deno:{embedded}"])
-        finally:
-            backend._js_runtime_args.cache_clear()
-            remove_test_workspace(workspace)
-
-    def test_frozen_missing_deno_fails_without_node_fallback(self):
-        with patch.object(sys, "frozen", True, create=True), \
-                patch.object(sys, "_MEIPASS", str(ROOT / ".test-work" / "missing-bundle"), create=True), \
-                patch.object(backend, "app_dir", return_value=ROOT), \
+    def test_built_app_without_deno_fails_without_node_fallback(self):
+        with patch.object(backend, "COMPILED", True), \
                 patch.object(backend, "_runtime_is_supported", return_value=False), \
                 patch.object(backend.shutil, "which", side_effect=AssertionError("Node search must not run")):
             with self.assertRaisesRegex(backend.AppError, "Deno"):
                 backend._js_runtime_args()
 
+    def test_a_checkout_without_deno_may_use_node(self):
+        with patch.object(backend, "_runtime_is_supported", side_effect=lambda path, name: name == "node"), \
+                patch.object(backend.shutil, "which", return_value="/usr/bin/node"):
+            self.assertEqual(backend._js_runtimes(), {"node": {"path": "/usr/bin/node"}})
+
     def test_vendor_deno_evaluates_javascript_with_empty_path(self):
-        deno = ROOT / "vendor" / "deno.exe"
+        deno = backend.tool_path("deno")
         if not deno.is_file():
-            self.skipTest("vendor/deno.exe is required for the runtime integration test")
+            self.skipTest("Bundled Deno is required for the runtime integration test")
         environment = os.environ.copy()
         environment.update(PATH="", DENO_NO_UPDATE_CHECK="1")
         result = subprocess.run(

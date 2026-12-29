@@ -5,24 +5,26 @@ import subprocess
 import tempfile
 import threading
 import time
-import tkinter as tk
 import unittest
 from unittest.mock import Mock, patch
 
+from support import FFMPEG, NO_WINDOW, QtCase
+from PySide6.QtGui import QColor, QImage
+
 from i18n import set_language
 from backend import AppError
-from scene_blackscreen import Monitor
-from scene_projector import ProjectorController, _DecodeJob, _Session, _decode, _prepare, _cleanup, _duration
-from tests.test_scene_audio import FakePlayer, Scheduler
-from support import FFMPEG
+from scene_displays import Monitor
+import scene_projector as projector
+from scene_projector import ProjectorController, ProjectorWindow, _DecodeJob, _Session, _decode, _prepare, _cleanup, _duration
+from test_scene_audio import Clock, FakePlayer
 
-# Messages are asserted in Korean, whatever language Windows displays.
+# Messages are asserted in Korean, whatever language the system displays.
 set_language("ko")
 
 
 class ProjectorTimingTests(unittest.TestCase):
     def setUp(self):
-        self.scheduler = Scheduler()
+        self.scheduler = Clock()
         self.status = Mock()
         self.controller = ProjectorController(self.scheduler, self.status, clock=lambda: self.scheduler.time, player_factory=FakePlayer)
         self.folder = Path(tempfile.mkdtemp(prefix="scene-projector-test-"))
@@ -33,7 +35,6 @@ class ProjectorTimingTests(unittest.TestCase):
         self.controller._job = _DecodeJob(0)
         self.controller.window = Mock()
         self.controller.path = self.session.path
-        self.controller._screen_size = (2, 2)
         self.controller._next_monitor_check = 9999
         self.controller._draw = Mock()
 
@@ -50,11 +51,11 @@ class ProjectorTimingTests(unittest.TestCase):
         frames.put((.04, bytes([2] * 12)))
         frames.put(("end", .08))
         self.controller._tick()
-        self.assertEqual(self.controller._last_image.getpixel((0, 0)), (1, 1, 1))
+        self.assertEqual(self.controller._last_image.pixelColor(0, 0).getRgb()[:3], (1, 1, 1))
         self.scheduler.advance(.03)
-        self.assertEqual(self.controller._last_image.getpixel((0, 0)), (1, 1, 1))
+        self.assertEqual(self.controller._last_image.pixelColor(0, 0).getRgb()[:3], (1, 1, 1))
         self.scheduler.advance(.03)
-        self.assertEqual(self.controller._last_image.getpixel((0, 0)), (2, 2, 2))
+        self.assertEqual(self.controller._last_image.pixelColor(0, 0).getRgb()[:3], (2, 2, 2))
         self.assertTrue(self.controller.running)
         self.scheduler.advance(.04)
         self.assertFalse(self.controller.running)
@@ -66,10 +67,10 @@ class ProjectorTimingTests(unittest.TestCase):
         self.controller._tick()
         self.scheduler.advance(1)
         self.assertEqual(self.controller.position, 0)
-        self.assertEqual(self.controller._last_image.getpixel((0, 0)), (1, 1, 1))
+        self.assertEqual(self.controller._last_image.pixelColor(0, 0).getRgb()[:3], (1, 1, 1))
         self.controller.resume()
         self.scheduler.advance(.06)
-        self.assertEqual(self.controller._last_image.getpixel((0, 0)), (2, 2, 2))
+        self.assertEqual(self.controller._last_image.pixelColor(0, 0).getRgb()[:3], (2, 2, 2))
 
     def test_fade_waits_for_first_frame_and_manual_volume_invalidates_stale_steps(self):
         self.controller.fade(1, 0, 100)
@@ -158,6 +159,47 @@ class ProjectorTimingTests(unittest.TestCase):
                 self.controller.set_volume(value)
 
 
+class ProjectorWindowTests(QtCase):
+    def test_frame_is_letterboxed_and_dimmed_without_stretching(self):
+        window = ProjectorWindow(Mock())
+        self.addCleanup(window.deleteLater)
+        window.resize(200, 100)
+        frame = QImage(40, 40, QImage.Format.Format_RGB32)
+        frame.fill(QColor(200, 100, 50))
+        window.show_frame(frame, 1.0)
+        shown = window.grab().toImage()
+        self.assertEqual(shown.pixelColor(shown.width() // 2, shown.height() // 2), QColor(200, 100, 50))
+        self.assertEqual(shown.pixelColor(shown.width() // 8, shown.height() // 2), QColor("black"))
+        window.show_frame(frame, .5)
+        self.assertAlmostEqual(window.grab().toImage().pixelColor(shown.width() // 2, shown.height() // 2).red(), 100, delta=2)
+        window.show_frame(frame, 0)
+        self.assertEqual(window.grab().toImage().pixelColor(shown.width() // 2, shown.height() // 2), QColor("black"))
+
+    def test_only_a_secondary_display_is_used_and_unplugging_stops(self):
+        primary, second = Monitor("A", 0, 0, 800, 600, True), Monitor("B", 800, 0, 1600, 600, False)
+        with tempfile.TemporaryDirectory() as directory:
+            video = Path(directory) / "bgm1_영상.mp4"
+            video.touch()
+            clock, status = Clock(), Mock()
+            controller = ProjectorController(clock, status, clock=lambda: clock.time, player_factory=FakePlayer)
+            with patch.object(projector, "list_monitors", return_value=[primary]), self.assertRaisesRegex(AppError, "보조 화면"):
+                controller.play(video)
+            self.assertFalse(controller.running)
+            with patch.object(projector, "_prepare"), patch.object(projector, "_decode"), \
+                    patch.object(projector, "show_on") as show, patch.object(projector, "list_monitors") as monitors:
+                monitors.return_value = [primary, second]
+                controller.play(video)
+                self.assertEqual(show.call_args.args[1], second)
+                moved = Monitor("B", 0, 600, 1024, 1368, False)
+                monitors.return_value = [primary, moved]
+                clock.advance(1.2)
+                self.assertEqual(show.call_args.args[1], moved)
+                monitors.return_value = [primary]
+                clock.advance(1.2)
+            self.assertFalse(controller.running)
+            self.assertIn("끊겨", status.call_args.args[0])
+
+
 @unittest.skipUnless(FFMPEG.is_file(), "Bundled FFmpeg required")
 class ProjectorDecoderTests(unittest.TestCase):
     def test_real_silent_video_and_seek_decode_preserve_source_and_frame_size(self):
@@ -165,7 +207,7 @@ class ProjectorDecoderTests(unittest.TestCase):
             source = Path(directory) / "bgm2_무음 영상.mp4"
             subprocess.run([str(FFMPEG), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                             "color=c=blue:s=64x48:r=25:d=0.4", "-c:v", "libx264", "-preset", "ultrafast", str(source)],
-                           check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           check=True, creationflags=NO_WINDOW)
             original = source.read_bytes()
             folder = Path(tempfile.mkdtemp(prefix="scene-projector-decode-"))
             session = _Session(source, (32, 24), folder)

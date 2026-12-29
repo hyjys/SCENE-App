@@ -1,4 +1,4 @@
-"""Non-destructive cut editing over decoded PCM, without Tk.
+"""Non-destructive cut editing over decoded PCM, without an interface.
 
 A cue is decoded once to 16-bit PCM. An edit is a tuple of ``Segment`` objects
 that point into that PCM, so cutting never copies audio, undo is keeping the
@@ -138,8 +138,8 @@ class PcmFile:
             self._map = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
             size -= size % (2 * self.channels)
             self._raw = memoryview(self._map)
-            self._bytes = self._raw[offset:offset + size]
-            self.samples = self._bytes.cast("h")
+            self.data = self._raw[offset:offset + size]
+            self.samples = self.data.cast("h")
             self.frames = len(self.samples) // self.channels
             self.offset = offset
         except (OSError, ValueError, struct.error) as exc:
@@ -170,7 +170,7 @@ class PcmFile:
 
     def close(self) -> None:
         # Views must be released before their mapping can be closed.
-        for name in ("samples", "_bytes", "_raw"):
+        for name in ("samples", "data", "_raw"):
             view = getattr(self, name, None)
             if view is not None:
                 view.release()
@@ -182,6 +182,15 @@ class PcmFile:
                 pass  # A slice still held by a cancelled worker frees it later.
             self._map = None
         self._file.close()
+
+
+def is_pcm(path: Path) -> bool:
+    """Whether a WAV can be used as it is: 16-bit, mono or stereo."""
+    try:
+        PcmFile(path).close()
+        return True
+    except AppError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -241,7 +250,7 @@ def decode(source: Path, destination: Path, runner: ProcessRunner, *, rate: int 
     """Decode the first audio stream, at its own rate as mono or stereo unless told otherwise."""
     layouts = {0: "mono|stereo", 1: "mono", 2: "stereo"}[channels]
     chosen = ["-ar", str(rate)] if rate else []
-    runner.run([str(backend._executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+    runner.run([str(backend._executable("ffmpeg")), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-i", str(source), "-map", "0:a:0", "-vn", "-af", f"aformat=channel_layouts={layouts}",
                 *chosen, "-c:a", "pcm_s16le", str(destination)])
 

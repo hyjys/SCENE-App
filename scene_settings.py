@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from pathlib import Path
 import tempfile
 
 from i18n import tr
+from scene_platform import MACOS, user_folder
 
 DEFAULTS = {
     "audio_source": "local", "script_source": "local",
@@ -28,12 +28,14 @@ LABELS = {
     "fade_out_from": "페이드아웃 시작 (%)", "fade_out_to": "페이드아웃 끝 (%)",
     "video_encoder": "영상 인코더", "video_preset": "영상 속도 프리셋",
 }
-ENCODERS = ("libx264", "h264_amf", "h264_nvenc", "h264_qsv")
+ENCODERS = ("libx264", "h264_amf", "h264_nvenc", "h264_qsv", "h264_videotoolbox")
+# What this system's FFmpeg can use, for the settings window.
+OFFERED_ENCODERS = ("libx264", "h264_videotoolbox") if MACOS else ENCODERS[:4]
 PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 
 
 def settings_path() -> Path:
-    return Path(os.environ.get("APPDATA", Path.home() / ".config")) / "SCENE App" / "settings.json"
+    return user_folder("config") / "SCENE App" / "settings.json"
 
 
 def validate_settings(values: dict) -> dict:

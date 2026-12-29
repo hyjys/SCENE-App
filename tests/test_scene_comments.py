@@ -1,26 +1,24 @@
 """Running order from Word comments: script order, name matching and review."""
 
 from pathlib import Path
-import gc
 import json
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import unicodedata
 
-import customtkinter as ctk
+from support import QtCase
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from i18n import set_language
 from backend import AppError
-from scene_audio import StageAudioFrame
+from scene_cue_panel import StageAudioFrame
 from scene_comments import CueMatcher, find_mentions, read_comments
 from scene_library import category_of
-from ui_theme import prepare_ui
 
-# Messages are asserted in Korean, whatever language Windows displays.
+# Messages are asserted in Korean, whatever language the system displays.
 set_language("ko")
 
 SHOW = Path("C:/show")
@@ -140,8 +138,9 @@ class ReadCommentsTests(unittest.TestCase):
         self.assertEqual(read_comments(self.path), [])
 
 
-class CommentOrderDialogTests(unittest.TestCase):
+class CommentOrderDialogTests(QtCase):
     def setUp(self):
+        super().setUp()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name).resolve()
@@ -150,70 +149,55 @@ class CommentOrderDialogTests(unittest.TestCase):
             (self.folder / name).touch()
         self.script = write_script(self.folder / "대본.docx", [
             [("시작", ["BGM 1"]), ("문", ["SFX 1"])], [("행진", ["BGM 7"])], [("다시", ["오프닝"]), ("멈춤", ["BGM 1 정지"])]])
-        prepare_ui()
-        self.root = ctk.CTk()
-        self.root.withdraw()
-        self.errors = []
-        self.root.report_callback_exception = lambda *error: self.errors.append(error)
-        preparation = patch("scene_audio.AudioPreparation", return_value=Mock())
-        preparation.start()
-        self.addCleanup(preparation.stop)
-        self.frame = StageAudioFrame(self.root, {}, on_error=Mock())
-        self.frame._drain_preparation = Mock()
-        self.addCleanup(self._cleanup)
-        self.frame.load_folder(self.folder)
-        self.frame.show_order(True)
-        self.frame.script_path = lambda: self.script
-
-    def _cleanup(self):
-        self.frame.destroy()
-        for timer in self.root.tk.call("after", "info"):
-            self.root.tk.call("after", "cancel", timer)
-        self.root.destroy()
-        del self.frame, self.root
-        gc.collect()
-        self.assertEqual(self.errors, [])
+        self.errors = Mock()
+        self.panel = StageAudioFrame({}, on_error=self.errors, preparation=Mock(), player_factory=Mock)
+        self.addCleanup(self.panel.deleteLater)
+        self.addCleanup(self.panel.close_deck)
+        self.panel.load_folder(self.folder)
+        self.panel.show_order(True)
+        self.panel.script_path = lambda: self.script
 
     def saved(self):
         return json.loads((self.folder / ".scene-order.json").read_text(encoding="utf-8"))["cues"]
 
     def test_certain_cues_are_ticked_and_uncertain_ones_wait_for_a_choice(self):
-        order = self.frame.order
+        order = self.panel.order
         order.open_comments()
         dialog = order.dialog
-        self.assertEqual([bool(tick.get()) for tick, _paths, _chosen in dialog.rows], [True, True, False, True, False])
-        self.assertIn("1건은 음원을 정할 수 없어", dialog.summary_var.get())
-        tick, paths, chosen = dialog.rows[2]
-        self.assertEqual(list(paths), ["A/bgm7_x.wav", "B/bgm7_y.wav"])
-        tick.toggle()  # Nothing to tick before a cue is chosen.
-        self.assertEqual(len(dialog._picked()), 3)
-        menu = next(w for w in tick.master.winfo_children() if isinstance(w, ctk.CTkOptionMenu))
-        menu._dropdown_callback("B/bgm7_y.wav")
-        dialog.apply_button.invoke()
+        self.assertEqual([shown.tick.isChecked() for shown in dialog.rows], [True, True, False, True, False])
+        self.assertIn("1건은 음원을 정할 수 없어", dialog.summary_label.text())
+        unsure = dialog.rows[2]
+        self.assertEqual([unsure.choice.itemText(index) for index in range(unsure.choice.count())], ["A/bgm7_x.wav", "B/bgm7_y.wav"])
+        unsure.tick.click()  # Nothing to tick before a cue is chosen.
+        self.assertEqual(len(dialog.picked()), 3)
+        unsure.choice.setCurrentIndex(1)
+        unsure.choice.activated.emit(1)
+        dialog.apply_button.click()
         self.assertEqual(self.saved(), ["bgm1_오프닝.wav", "sfx1_문.wav", "B/bgm7_y.wav", "bgm1_오프닝.wav"])
         self.assertEqual([entry.path.name for entry in order.entries], ["bgm1_오프닝.wav", "sfx1_문.wav", "bgm7_y.wav", "bgm1_오프닝.wav"])
-        self.assertFalse(dialog.winfo_exists())
+        self.settle()
+        self.assertIsNone(order.dialog)
 
     def test_an_arranged_order_is_only_replaced_after_confirmation(self):
-        order = self.frame.order
+        order = self.panel.order
         order.move(order.entries[1], 0)
         before = self.saved()
         order.open_comments()
-        with patch("scene_order.messagebox.askyesno", return_value=False) as ask:
-            order.dialog.apply_button.invoke()
+        with patch("scene_order.ask", return_value=False) as ask:
+            order.dialog.apply_button.click()
         ask.assert_called_once()
         self.assertEqual(self.saved(), before)
-        self.assertTrue(order.dialog.winfo_exists())
-        with patch("scene_order.messagebox.askyesno", return_value=True):
-            order.dialog.apply_button.invoke()
+        self.assertTrue(order.dialog.isVisible())
+        with patch("scene_order.ask", return_value=True):
+            order.dialog.apply_button.click()
         self.assertEqual(self.saved(), ["bgm1_오프닝.wav", "sfx1_문.wav", "bgm1_오프닝.wav"])
 
     def test_an_unreadable_script_leaves_no_window_and_no_change(self):
         self.script = self.folder / "망가짐.docx"
         self.script.write_bytes(b"broken")
-        self.frame.order.open_comments()
-        self.assertIn("DOCX", self.frame.on_error.call_args.args[0])
-        self.assertFalse([w for w in self.frame.order.winfo_children() if isinstance(w, ctk.CTkToplevel)])
+        self.panel.order.open_comments()
+        self.assertIn("DOCX", self.errors.call_args.args[0])
+        self.assertIsNone(self.panel.order.dialog)
         self.assertFalse((self.folder / ".scene-order.json").exists())
 
 

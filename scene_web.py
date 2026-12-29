@@ -1,23 +1,43 @@
-"""Native Edge WebView2 embedding and deterministic cleanup for Tk panels."""
+"""Web pages inside the app, drawn by the web view that the system already has.
+
+Qt WebView uses Edge WebView2 on Windows and WKWebView on macOS, so SCENE never
+ships a browser engine. Linux offers Qt nothing but Chromium: links open in the
+operator's own browser there.
+"""
+
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
-import sys
-import tkinter as tk
+
+from PySide6.QtWidgets import QWidget
 
 from backend import AppError
 from i18n import tr
+from scene_platform import MACOS, WINDOWS, user_folder
 
 
 WEBVIEW2_DOWNLOAD_URL = "https://developer.microsoft.com/microsoft-edge/webview2/#download-section"
+EMBEDDED = WINDOWS or MACOS
 _RUNTIME_KEY = r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+def prepare_engine() -> None:
+    """Choose the system's engine. Has to run before the application object exists."""
+    if not EMBEDDED:
+        return
+    if WINDOWS:
+        os.environ["QT_WEBVIEW_PLUGIN"] = "webview2"
+        # Both stage panels share a writable, persistent profile, even in an
+        # installed app whose own directory may be read-only.
+        os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(user_folder("cache") / "SCENE-App" / "WebView2"))
+    from PySide6.QtWebView import QtWebView
+    QtWebView.initialize()
 
 
 def webview2_runtime_version() -> str | None:
     """Check both per-user and per-machine Evergreen registrations."""
-    if sys.platform != "win32":
+    if not WINDOWS:
         return None
     import winreg
 
@@ -33,56 +53,35 @@ def webview2_runtime_version() -> str | None:
     return None
 
 
-def create_browser(parent):
-    """Lazily load tkwebview so local audio/scripts need no browser runtime."""
-    if sys.platform != "win32":
-        raise AppError(tr("앱 안의 웹 화면은 Windows에서 지원합니다. 브라우저에서 열기를 사용하세요."))
-    if not webview2_runtime_version():
+class Browser:
+    """One web view and the widget that holds it."""
+
+    def __init__(self, parent: QWidget) -> None:
+        from PySide6.QtWebView import QWebView
+        self.view = QWebView()
+        self.widget = QWidget.createWindowContainer(self.view, parent)
+        self.widget.setMinimumSize(80, 80)
+
+    def navigate(self, url: str) -> None:
+        self.view.setUrl(url)
+
+    def dispose(self) -> None:
+        """End the page at once, with its sound, instead of when memory is reclaimed."""
+        widget, view = self.widget, self.view
+        if widget is None:
+            return
+        self.widget = self.view = None
+        widget.hide()
+        widget.setParent(None)
+        # The container deletes the view, whose Python object has to outlive that.
+        widget.destroyed.connect(lambda _widget=None, _view=view: None)
+        widget.deleteLater()
+
+
+def create_browser(parent: QWidget) -> Browser:
+    if not EMBEDDED:
+        raise AppError(tr("앱 안의 웹 화면은 Windows와 macOS에서 지원합니다. ‘브라우저에서 열기’를 사용하세요."))
+    if WINDOWS and not webview2_runtime_version():
         raise AppError(tr("Microsoft Edge WebView2 Runtime이 필요합니다.\n"
-                       "WebView2 설치 버튼으로 설치한 뒤 열기를 다시 누르세요.\n") + WEBVIEW2_DOWNLOAD_URL)
-
-    # Both stage panels share a writable, persistent profile, even in an
-    # installed/frozen app whose executable directory may be read-only.
-    profile = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "SCENE-App" / "WebView2"
-    os.environ.setdefault("WEBVIEW2_USER_DATA_FOLDER", str(profile))
-    from tkwebview import TkWebview
-
-    class EmbeddedBrowser(TkWebview):
-        def __init__(self, master):
-            self._disposed = False
-            self._focus_binding = None
-            self._top = master.winfo_toplevel()
-            try:
-                super().__init__(master, width=640, height=480)
-                # Upstream WebView2 can retain focus after a click in Tk.
-                # A toplevel binding covers dynamically created CTk controls
-                # without replacing their own click handlers.
-                self._focus_binding = self._top.bind("<Button-1>", self._return_tk_focus, add="+")
-            except Exception:
-                self.destroy()
-                raise
-
-        @staticmethod
-        def _return_tk_focus(event):
-            try:
-                event.widget.focus_force()
-            except tk.TclError:
-                pass
-
-        def destroy(self):
-            if self._disposed:
-                return
-            self._disposed = True
-            if self._focus_binding:
-                self._top.unbind("<Button-1>", self._focus_binding)
-                self._focus_binding = None
-            native = getattr(self, "webview", None)
-            if native is not None:
-                # TkWebview.destroy_webview() only destroys its Tk Frame in
-                # embedded mode. Release the native controller first, while
-                # the parent HWND still exists, instead of waiting for GC.
-                native.destroy()
-            if hasattr(self, "_w"):
-                super().destroy()
-
-    return EmbeddedBrowser(parent)
+                          "WebView2 설치 버튼으로 설치한 뒤 열기를 다시 누르세요.\n") + WEBVIEW2_DOWNLOAD_URL)
+    return Browser(parent)

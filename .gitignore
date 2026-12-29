@@ -8,6 +8,7 @@ __pycache__/
 .test-work/
 *.exe
 vendor/sources/
+vendor/deno/
 vendor/fluidsynth/
 vendor/ffmpeg/
 *.log

@@ -12,10 +12,11 @@ from unittest.mock import patch
 import urllib.error
 import urllib.request
 
+import support  # noqa: F401 - chooses Qt's invisible platform
 from i18n import set_language
 import scene_updates as updates
 
-# Messages are asserted in Korean, whatever language Windows displays.
+# Messages are asserted in Korean, whatever language the system displays.
 set_language("ko")
 
 
@@ -46,7 +47,31 @@ def metadata(update=None):
                         "state": "uploaded"}]}
 
 
-class UpdateCheckTests(unittest.TestCase):
+class WindowsCase(unittest.TestCase):
+    """The installer rules are the same wherever these tests run."""
+
+    def setUp(self):
+        self.enterContext(patch.object(updates, "WINDOWS", True))
+        self.enterContext(patch.object(updates, "MACOS", False))
+
+
+class OtherSystemTests(unittest.TestCase):
+    def test_each_system_is_offered_its_own_file_and_never_an_installer(self):
+        for macos, name in ((True, "sceneapp-2.1-macos-arm64.dmg"), (False, "sceneapp-2.1-linux-x86_64.tar.xz")):
+            with self.subTest(macos=macos), patch.object(updates, "WINDOWS", False), patch.object(updates, "MACOS", macos):
+                wanted = replace(release("2.1"), name=name, url=f"{updates.RELEASES_URL}/download/v2.1/{name}")
+                data = metadata(release("2.1"))
+                with patch.object(updates, "_open", return_value=Response(json.dumps(data).encode())), \
+                        self.assertRaisesRegex(updates.UpdateError, "아직 없습니다"):
+                    updates.check_for_update("2.0")
+                data["assets"] += metadata(wanted)["assets"]
+                with patch.object(updates, "_open", return_value=Response(json.dumps(data).encode())):
+                    self.assertEqual(updates.check_for_update("2.0"), wanted)
+                with self.assertRaisesRegex(updates.UpdateError, "Windows"):
+                    updates.launch_installer(Path(name))
+
+
+class UpdateCheckTests(WindowsCase):
     def check(self, data, current="0.4"):
         with patch.object(updates, "_open", return_value=Response(json.dumps(data).encode())) as request:
             result = updates.check_for_update(current)
@@ -126,7 +151,7 @@ class UpdateCheckTests(unittest.TestCase):
                 handler.redirect_request(req, None, 302, "Found", {}, destination)
 
 
-class UpdateDownloadTests(unittest.TestCase):
+class UpdateDownloadTests(WindowsCase):
     def test_atomic_success_with_digest_and_progress(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -194,7 +219,7 @@ class UpdateDownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / release().name
             path.write_bytes(INSTALLER)
-            with patch.object(updates.sys, "platform", "win32"), patch.object(updates.subprocess, "Popen") as launch:
+            with patch.object(updates.subprocess, "Popen") as launch:
                 updates.launch_installer(path)
             args = launch.call_args.args[0]
             self.assertEqual(args[0], str(path.resolve()))

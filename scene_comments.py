@@ -13,16 +13,15 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 import re
-import tkinter as tk
-from tkinter import filedialog
 import unicodedata
 
-import customtkinter as ctk
+from PySide6.QtWidgets import QComboBox, QDialog, QVBoxLayout, QWidget
 
 from backend import AppError
 from i18n import tr
 from scene_library import BGM, SFX, cue_number
-from ui_theme import BACKGROUND, CATEGORY_TINTS, CheckBox, button, font, label
+from ui_theme import (BACKGROUND, CATEGORY_TINTS, Button, Card, CheckBox, Rows, arrange, breakable, column, font, label,
+                      pick_file, row)
 
 
 @dataclass(frozen=True)
@@ -254,117 +253,113 @@ def find_mentions(comments: list[ScriptComment], matcher: CueMatcher) -> tuple[l
 
 # Review
 
-class CommentOrderDialog(ctk.CTkToplevel):
+class _MentionRow(Card):
+    """One mention: ticked when it is certain, waiting for a choice when it is not."""
+
+    def __init__(self, mention: CueMention, folder: Path, tracks: list[Path], category: str | None,
+                 changed: Callable[[], None]) -> None:
+        super().__init__(CATEGORY_TINTS[category], 6)
+        certain = len(mention.tracks) == 1
+        self._paths = mention.tracks or tracks
+        self.tick = CheckBox("", certain and not mention.stops, changed)
+        quote = mention.comment.quote or tr("본문 위치 없음")
+        note = " ".join(mention.comment.text.split())
+        self.choice: QComboBox | None = None
+        if certain:
+            name = label(breakable(self._name(folder, self._paths[0])), bold=True, wrap=True)
+        else:
+            name = self.choice = QComboBox()
+            name.setFont(font(12))
+            name.setFixedHeight(30)
+            name.setPlaceholderText(tr("음원 선택…"))
+            name.addItems([self._name(folder, path) for path in self._paths])
+            name.setCurrentIndex(-1)
+            name.activated.connect(self._pick)
+            self.tick.setEnabled(False)
+        name.setFixedWidth(240)
+        texts = column(label(f"“{quote[:80]}{'…' if len(quote) > 80 else ''}”", size=12, muted=True, wrap=True),
+                       label(f"{note[:120]}{'…' if len(note) > 120 else ''}", wrap=True), spacing=3)
+        self.setLayout(row(self.tick, (texts, 1), name, margins=(10, 8, 10, 8), spacing=8))
+
+    @staticmethod
+    def _name(folder: Path, path: Path) -> str:
+        return path.relative_to(folder).as_posix()
+
+    def _pick(self, _index: int) -> None:
+        self.tick.setEnabled(True)
+        self.tick.setChecked(True)
+
+    @property
+    def picked(self) -> Path | None:
+        if not self.tick.isChecked():
+            return None
+        return self._paths[0 if self.choice is None else self.choice.currentIndex()]
+
+
+class CommentOrderDialog(QDialog):
     """Shows what was found and applies only what the operator leaves ticked."""
 
     def __init__(self, order, path: Path) -> None:
+        comments = read_comments(path)  # An unreadable script leaves no window behind.
         super().__init__(order)
         self.order = order
         self.folder, self.tracks = order.folder, list(order.tracks)
-        self.title(tr("Word 댓글로 대본순 채우기"))
-        self.geometry("760x620")
-        self.minsize(560, 380)
-        self.transient(order.winfo_toplevel())
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 2))
-        header.columnconfigure(0, weight=1)
-        self.name_var = tk.StringVar(self)
-        label(header, textvariable=self.name_var, bold=True, wraplength=560, justify="left").grid(row=0, column=0, sticky="ew")
-        button(header, text=tr("다른 대본…"), compact=True, command=self._choose).grid(row=0, column=1, padx=(8, 0))
-        self.summary_var = tk.StringVar(self)
-        label(self, textvariable=self.summary_var, muted=True, size=12, wraplength=720, justify="left").grid(
-            row=1, column=0, sticky="ew", padx=16, pady=(0, 6))
-        self.list_frame = ctk.CTkScrollableFrame(self, fg_color=BACKGROUND, corner_radius=8)
-        self.list_frame.grid(row=2, column=0, sticky="nsew", padx=12)
-        self.list_frame.columnconfigure(1, weight=1)
-        self.apply_button = button(self, accent=True, command=self._apply)
-        self.apply_button.grid(row=3, column=0, sticky="ew", padx=16, pady=12)
-        self.rows: list[tuple[CheckBox, dict[str, Path], tk.StringVar]] = []
-        self.load(path)
+        self.setWindowTitle(tr("Word 댓글로 대본순 채우기"))
+        self.resize(760, 620)
+        self.setMinimumSize(560, 380)
+        self.name_label = label(bold=True, wrap=True)
+        self.summary_label = label(muted=True, size=12, wrap=True)
+        self.list = Rows()
+        self.apply_button = Button("", self._apply, accent=True)
+        self.rows: list[_MentionRow] = []
+        arrange(QVBoxLayout(self), row((self.name_label, 1), Button(tr("다른 대본…"), self._choose, compact=True)), self.summary_label,
+                (Card(BACKGROUND, layout=column(self.list)), 1), self.apply_button, margins=(16, 14, 16, 12), spacing=8)
+        self._show(path, comments)
 
     def _choose(self) -> None:
         path = ask_script(self)
-        if path:
+        if path is not None:
             try:
-                self.load(path)
+                self._show(path, read_comments(path))
             except AppError as exc:
-                self.summary_var.set(str(exc))
+                self.summary_label.setText(str(exc))
 
-    def load(self, path: Path) -> None:
-        comments = read_comments(path)
-        matcher = CueMatcher(self.folder, self.tracks, self.order.stage.category)
-        self.mentions, unrelated = find_mentions(comments, matcher)
-        self.name_var.set(Path(path).name)
-        for child in self.list_frame.winfo_children():
-            child.destroy()
-        self.rows = []
-        for index, mention in enumerate(self.mentions):
-            self._add_row(index, mention)
-        unsure = sum(len(mention.tracks) != 1 for mention in self.mentions)
-        stops = sum(mention.stops for mention in self.mentions)
-        lines = [tr("댓글 {total}개 중 음원 언급 {count}건을 대본 순서로 찾았습니다.", total=len(comments), count=len(self.mentions))]
+    def _show(self, path: Path, comments: list[ScriptComment]) -> None:
+        category = self.order.panel.deck.category
+        mentions, unrelated = find_mentions(comments, CueMatcher(self.folder, self.tracks, category))
+        self.name_label.setText(breakable(Path(path).name))
+        self.list.clear()
+        self.rows = [_MentionRow(mention, self.folder, self.tracks,
+                                 category(mention.tracks[0]) if len(mention.tracks) == 1 else None, self._count) for mention in mentions]
+        for shown in self.rows:
+            self.list.rows.addWidget(shown)
+        unsure = sum(len(mention.tracks) != 1 for mention in mentions)
+        stops = sum(mention.stops for mention in mentions)
+        lines = [tr("댓글 {total}개 중 음원 언급 {count}건을 대본 순서로 찾았습니다.", total=len(comments), count=len(mentions))]
         if unsure:
             lines.append(tr("{count}건은 음원을 정할 수 없어 선택이 필요합니다.", count=unsure))
         if stops:
             lines.append(tr("정지로 보이는 {count}건은 체크를 꺼 두었습니다.", count=stops))
         if unrelated:
             lines.append(tr("음원 언급이 없는 댓글 {count}개는 제외했습니다.", count=unrelated))
-        self.summary_var.set(" ".join(lines))
-        if not self.mentions:
-            label(self.list_frame, text=tr("음원 폴더의 이름이나 번호가 들어간 댓글이 없습니다."), muted=True, wraplength=600).grid(
-                row=0, column=0, columnspan=2, padx=12, pady=20)
+        self.summary_label.setText(" ".join(lines))
+        if not mentions:
+            self.list.rows.addWidget(label(tr("음원 폴더의 이름이나 번호가 들어간 댓글이 없습니다."), muted=True, wrap=True))
         self._count()
 
-    def _add_row(self, index: int, mention: CueMention) -> None:
-        certain = len(mention.tracks) == 1
-        category = self.order.stage.category(mention.tracks[0]) if certain else None
-        row = ctk.CTkFrame(self.list_frame, corner_radius=6, fg_color=CATEGORY_TINTS[category])
-        row.grid(row=index, column=0, columnspan=2, sticky="ew", pady=3)
-        row.columnconfigure(1, weight=1)
-        tick = CheckBox(row, text="", width=24, command=self._count)
-        tick.grid(row=0, column=0, rowspan=2, padx=(10, 2), pady=8)
-        quote = mention.comment.quote or tr("본문 위치 없음")
-        label(row, text=f"“{quote[:80]}{'…' if len(quote) > 80 else ''}”", size=12, muted=True, wraplength=400,
-              justify="left").grid(row=0, column=1, sticky="ew", padx=6, pady=(8, 0))
-        note = " ".join(mention.comment.text.split())
-        label(row, text=f"{note[:120]}{'…' if len(note) > 120 else ''}", wraplength=400, justify="left").grid(
-            row=1, column=1, sticky="ew", padx=6, pady=(0, 8))
-        paths = {path.relative_to(self.folder).as_posix(): path for path in mention.tracks or self.tracks}
-        chosen = tk.StringVar(self, next(iter(paths)) if certain else tr("음원 선택…"))
-        if certain:
-            label(row, textvariable=chosen, bold=True, wraplength=240, justify="left", width=240).grid(
-                row=0, column=2, rowspan=2, sticky="e", padx=(4, 10))
-            if not mention.stops:
-                tick.select()
-        else:
-            tick.configure(state="disabled")
-
-            def pick(_value) -> None:
-                tick.configure(state="normal")
-                tick.select()
-                self._count()
-
-            ctk.CTkOptionMenu(row, variable=chosen, values=list(paths), width=240, font=font(12), dropdown_font=font(12),
-                              dynamic_resizing=False, command=pick).grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 10))
-        self.rows.append((tick, paths, chosen))
-
-    def _picked(self) -> list[Path]:
-        return [paths[chosen.get()] for tick, paths, chosen in self.rows if tick.get() and chosen.get() in paths]
+    def picked(self) -> list[Path]:
+        return [shown.picked for shown in self.rows if shown.picked is not None]
 
     def _count(self) -> None:
-        count = len(self._picked())
-        self.apply_button.configure(text=tr("대본순에 적용 ({count}개)", count=count), state="normal" if count else "disabled")
+        count = len(self.picked())
+        self.apply_button.setText(tr("대본순에 적용 ({count}개)", count=count))
+        self.apply_button.setEnabled(bool(count))
 
     def _apply(self) -> None:
-        if self.order.folder != self.folder or self.order.tracks != self.tracks:
-            self.destroy()  # Another show was opened meanwhile.
-            return
-        if self.order.replace_with(self._picked(), parent=self):
-            self.destroy()
+        if (self.order.folder != self.folder or self.order.tracks != self.tracks  # Another show was opened meanwhile.
+                or self.order.replace_with(self.picked(), parent=self)):
+            self.close()
 
 
-def ask_script(parent) -> Path | None:
-    path = filedialog.askopenfilename(parent=parent, title=tr("댓글이 있는 Word 대본"), filetypes=[(tr("Word 문서"), "*.docx")])
-    return Path(path) if path else None
+def ask_script(parent: QWidget) -> Path | None:
+    return pick_file(parent, tr("댓글이 있는 Word 대본"), [(tr("Word 문서"), "*.docx")])

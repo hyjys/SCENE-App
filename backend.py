@@ -1,7 +1,7 @@
 """SCENE App's yt-dlp Python API and FFmpeg services.
 
 All callbacks run on the calling worker thread.  The GUI must marshal them to
-its event queue; no Tk objects are used by this module.
+its own thread; no interface objects are used by this module.
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
-import sys
 import tempfile
 import threading
 from typing import Callable
@@ -23,6 +23,11 @@ from urllib.parse import urlsplit
 
 import yt_dlp
 from i18n import tr
+from scene_platform import EXE, WINDOWS
+
+
+# Set by Nuitka in a built app.
+COMPILED = "__compiled__" in globals()
 
 
 class AppError(Exception):
@@ -57,14 +62,24 @@ class MediaInfo:
 
 
 def app_dir() -> Path:
-    """Find sidecar executables beside the app, never in PyInstaller's temp dir."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
+    """The folder that holds ``vendor`` and ``assets``: the checkout, or the built app."""
     return Path(__file__).resolve().parent
 
 
+def downloads_dir() -> Path:
+    """Prepared files stay beside the app on Windows. Elsewhere an installed app may not
+    change its own folder, so they go to the user's Downloads."""
+    return app_dir() / "Downloads" if WINDOWS or not COMPILED else Path.home() / "Downloads" / "SCENE App"
+
+
+def tool_path(name: str) -> Path:
+    """A bundled program. FFmpeg's libraries are found relative to its own folder."""
+    folder = app_dir() / "vendor" / name
+    return folder / "bin" / name if name == "ffmpeg" and not WINDOWS else folder / (name + EXE)
+
+
 def _creation_flags() -> int:
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class ProcessRunner:
@@ -91,7 +106,7 @@ class ProcessRunner:
         with self._lock:
             process = self._process
         if process is not None:
-            # taskkill may take a moment; never block the Tk event loop.
+            # taskkill may take a moment; never block the interface.
             threading.Thread(target=self._kill_tree, args=(process,), daemon=True).start()
 
     @staticmethod
@@ -99,7 +114,7 @@ class ProcessRunner:
         if process.poll() is not None:
             return
         try:
-            if os.name == "nt":
+            if WINDOWS:
                 subprocess.run(
                     ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                     stdin=subprocess.DEVNULL,
@@ -112,7 +127,7 @@ class ProcessRunner:
                 if process.poll() is None:
                     process.kill()
             else:
-                process.kill()
+                os.killpg(process.pid, signal.SIGKILL)  # Started as its own group.
         except (OSError, subprocess.SubprocessError):
             try:
                 process.kill()
@@ -143,6 +158,7 @@ class ProcessRunner:
                     creationflags=_creation_flags(),
                     bufsize=1,
                     shell=False,
+                    start_new_session=not WINDOWS,
                 )
                 self._process = process
         except OSError as exc:
@@ -189,14 +205,13 @@ class ProcessRunner:
 
 
 def ffmpeg_path() -> Path:
-    """FFmpeg is a shared build: it only runs from the folder that holds its DLLs."""
-    return app_dir() / "vendor" / "ffmpeg" / "ffmpeg.exe"
+    return tool_path("ffmpeg")
 
 
 def _executable(name: str) -> Path:
-    path = ffmpeg_path() if name == "ffmpeg.exe" else app_dir() / name
+    path = tool_path(name)
     if not path.is_file():
-        raise AppError(tr("{name} 파일을 찾을 수 없습니다.\n배포본의 폴더 구성을 그대로 유지해 주세요:\n{directory}", name=name, directory=path.parent))
+        raise AppError(tr("{name} 파일을 찾을 수 없습니다.\n배포본의 폴더 구성을 그대로 유지해 주세요:\n{directory}", name=path.name, directory=path.parent))
     return path
 
 
@@ -213,7 +228,7 @@ def _validate_url(url: str) -> str:
 
 
 class _YtdlpLogger:
-    """Forward text without writing to the console of a frozen windowed app."""
+    """Forward text without writing to the console of a windowed app."""
 
     def __init__(self, runner: ProcessRunner):
         self.runner = runner
@@ -266,40 +281,16 @@ def _js_runtimes() -> dict[str, dict[str, str]]:
 
 @lru_cache(maxsize=1)
 def _js_runtime_args() -> list[str]:
-    """Use the packaged Deno runtime without requiring a system JS install."""
-    frozen = bool(getattr(sys, "frozen", False))
-    deno_candidates: list[Path] = []
-    bundle_dir = getattr(sys, "_MEIPASS", None)
-    if frozen and bundle_dir:
-        deno_candidates.append(Path(bundle_dir) / "runtime" / "deno.exe")
-    if not frozen:
-        deno_candidates.append(app_dir() / "vendor" / "deno.exe")
-    deno_candidates.append(app_dir() / "deno.exe")
-    for candidate in deno_candidates:
-        if _runtime_is_supported(candidate, "deno"):
-            # Disable yt-dlp's default runtime search: the distributable must
-            # work with precisely the Deno included in its single-file bundle.
-            return ["--no-js-runtimes", "--js-runtimes", f"deno:{candidate}"]
-    if frozen:
-        raise AppError(tr("내장 JavaScript 런타임(Deno)을 실행할 수 없습니다.\n앱을 다시 빌드하거나 정상적인 sceneapp.exe로 교체해 주세요."))
-
-    # Source development may precede downloading vendor/deno.exe.  Packaged
-    # applications deliberately never fall back to a system Node installation.
-    candidates = [app_dir() / "node.exe"]
-    located = shutil.which("node")
-    if located:
-        candidates.append(Path(located))
-    for variable in ("ProgramFiles", "ProgramW6432", "LOCALAPPDATA"):
-        location = os.environ.get(variable)
-        if location:
-            candidates.append(Path(location) / "nodejs" / "node.exe")
-    seen: set[Path] = set()
-    for candidate in candidates:
-        if not candidate.is_file() or candidate in seen:
-            continue
-        seen.add(candidate)
-        if _runtime_is_supported(candidate, "node"):
-            return ["--no-js-runtimes", "--js-runtimes", f"node:{candidate}"]
+    """Use the bundled Deno; yt-dlp's own search of the system stays off."""
+    deno = tool_path("deno")
+    if _runtime_is_supported(deno, "deno"):
+        return ["--no-js-runtimes", "--js-runtimes", f"deno:{deno}"]
+    if COMPILED:
+        raise AppError(tr("내장 JavaScript 런타임(Deno)을 실행할 수 없습니다.\n앱을 다시 설치하거나 정상적인 배포본으로 교체해 주세요."))
+    # Only a source checkout, whose Deno may not be downloaded yet, may use Node.
+    node = shutil.which("node")
+    if node and _runtime_is_supported(Path(node), "node"):
+        return ["--no-js-runtimes", "--js-runtimes", f"node:{node}"]
     return []
 
 
@@ -496,7 +487,7 @@ def _download_format(info: MediaInfo, fmt: MediaFormat, work_dir: Path, runner: 
 
 def mp3_command(source: Path, output: Path, *, filters: str = "", overwrite: bool = False) -> list[str]:
     """The one definition of SCENE's MP3 quality, shared by every mode that saves audio."""
-    command = [str(_executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "warning",
+    command = [str(_executable("ffmpeg")), "-hide_banner", "-loglevel", "warning",
                "-nostdin", "-y" if overwrite else "-n", "-nostats", "-progress", "pipe:1", "-stats_period", "0.25",
                "-i", str(source), "-map", "0:a:0", "-vn"]
     if filters:
@@ -508,7 +499,7 @@ def _ffmpeg_command(video_path: Path | None, audio_path: Path | None, output_pat
                     make_mp3: bool, make_mp4: bool, fast: bool) -> list[str]:
     if audio_path and make_mp3 and not video_path:
         return mp3_command(audio_path, output_path)
-    command = [str(_executable("ffmpeg.exe")), "-hide_banner", "-loglevel", "warning",
+    command = [str(_executable("ffmpeg")), "-hide_banner", "-loglevel", "warning",
                "-nostdin", "-n", "-nostats", "-progress", "pipe:1", "-stats_period", "0.25"]
     if video_path:
         command += ["-i", str(video_path)]
@@ -544,7 +535,7 @@ def _publish_unique(source: Path, downloads: Path, name: str, runner: ProcessRun
         try:
             # Windows rename fails if the destination exists; on POSIX use a
             # hard link to obtain the same atomic no-replace guarantee.
-            if os.name == "nt":
+            if WINDOWS:
                 source.rename(target)
             else:
                 os.link(source, target)
@@ -590,10 +581,10 @@ def download_media(info: MediaInfo, video: MediaFormat | None, audio: MediaForma
     requires_ffmpeg = bool((video and audio) or (video and make_mp4) or
                            (audio and not video and make_mp3) or embedded_audio)
     if requires_ffmpeg:
-        _executable("ffmpeg.exe")
-    downloads = app_dir() / "Downloads"
+        _executable("ffmpeg")
+    downloads = downloads_dir()
     try:
-        downloads.mkdir(exist_ok=True)
+        downloads.mkdir(parents=True, exist_ok=True)
         work_dir = Path(tempfile.mkdtemp(prefix=".gui-yt-dlp-", dir=downloads))
     except OSError as exc:
         raise AppError(tr("다운로드 폴더에 파일을 쓸 수 없습니다.\n{directory}\n{error}", directory=downloads, error=exc)) from exc

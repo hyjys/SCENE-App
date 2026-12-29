@@ -1,32 +1,35 @@
 {
   "name": "FluidSynth",
   "version": "2.6.2",
-  "platform": "windows-x86_64",
   "license": "LGPL-2.1-or-later",
-  "archive_url": "https://github.com/FluidSynth/fluidsynth/releases/download/v2.6.2/fluidsynth-v2.6.2-win10-x64-cpp11.zip",
-  "archive_bytes": 2729665,
-  "archive_sha256": "808295345d43c9c428f3fa87d29fbf97a9926f356df95559ff2689f3bd4072d7",
   "source_url": "https://codeload.github.com/FluidSynth/fluidsynth/tar.gz/refs/tags/v2.6.2",
   "source_sha256": "ca376b42a3c1b186a4c8c248931789a455ac94a89b777394969d678010c2f91f",
-  "files": {
-    "fluidsynth.exe": {
-      "archive_member": "fluidsynth-v2.6.2-win10-x64-cpp11/bin/fluidsynth.exe",
-      "sha256": "0da1d54ca018c5d2089d1d2fe1ad97c99f88128ac099f2675a8368e64af14253"
-    },
-    "libfluidsynth-3.dll": {
-      "archive_member": "fluidsynth-v2.6.2-win10-x64-cpp11/bin/libfluidsynth-3.dll",
-      "sha256": "3162c0881ab9646191c8327dfc413ea96670a3ac2e99299f28c2f0f257995f0e"
-    },
-    "sndfile.dll": {
-      "archive_member": "fluidsynth-v2.6.2-win10-x64-cpp11/bin/sndfile.dll",
-      "sha256": "4e3bd2de8e1485110eaebef8e1239471f73d608773831c323bf528e05645655e"
-    },
-    "FluidR3_GM.sf3": {
-      "bundled_source": "FluidR3_GM.sf3",
-      "sha256": "5e2792736b12bafb41ec56f982e6d4d4bfccc8f1b82e85c3c2a0b75eb3c42591"
+  "platforms": {
+    "win32-x86_64": {
+      "archive_url": "https://github.com/FluidSynth/fluidsynth/releases/download/v2.6.2/fluidsynth-v2.6.2-win10-x64-cpp11.zip",
+      "archive_bytes": 2729665,
+      "archive_sha256": "808295345d43c9c428f3fa87d29fbf97a9926f356df95559ff2689f3bd4072d7",
+      "archive_root": "fluidsynth-v2.6.2-win10-x64-cpp11",
+      "files": {
+        "fluidsynth.exe": {
+          "archive_member": "bin/fluidsynth.exe",
+          "sha256": "0da1d54ca018c5d2089d1d2fe1ad97c99f88128ac099f2675a8368e64af14253"
+        },
+        "libfluidsynth-3.dll": {
+          "archive_member": "bin/libfluidsynth-3.dll",
+          "sha256": "3162c0881ab9646191c8327dfc413ea96670a3ac2e99299f28c2f0f257995f0e"
+        },
+        "sndfile.dll": {
+          "archive_member": "bin/sndfile.dll",
+          "sha256": "4e3bd2de8e1485110eaebef8e1239471f73d608773831c323bf528e05645655e"
+        }
+      }
     }
   },
+  "build_note": "Upstream publishes no macOS or Linux command-line build. tools/build_fluidsynth.py compiles it there from the sources pinned in midi-sources.json.",
   "soundfont": {
+    "file": "FluidR3_GM.sf3",
+    "sha256": "5e2792736b12bafb41ec56f982e6d4d4bfccc8f1b82e85c3c2a0b75eb3c42591",
     "name": "Fluid (R3) General MIDI SoundFont (GM)",
     "version": "3.1",
     "license": "MIT",

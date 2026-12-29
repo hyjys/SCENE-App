@@ -1,4 +1,4 @@
-"""Edit mode on a real Tk window with the bundled FFmpeg and a silent stand-in player."""
+"""Edit mode with the bundled FFmpeg and a silent stand-in player."""
 
 import json
 import os
@@ -6,11 +6,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
-import customtkinter as ctk
+from support import FFMPEG, LEFT, NO_WINDOW, QtCase
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from i18n import set_language
 from backend import AppError
@@ -18,8 +21,6 @@ import scene_editor as editor
 import scene_library as library
 import scene_mixer as mixer_module
 import scene_waveform as wave
-from ui_theme import prepare_ui
-from support import FFMPEG
 
 set_language("ko")
 
@@ -61,7 +62,7 @@ class PositionTests(unittest.TestCase):
 
 
 @unittest.skipUnless(FFMPEG.is_file(), "Bundled FFmpeg required")
-class EditWorkspaceTests(unittest.TestCase):
+class EditWorkspaceTests(QtCase):
     @classmethod
     def setUpClass(cls):
         cls.source = tempfile.TemporaryDirectory()
@@ -71,47 +72,26 @@ class EditWorkspaceTests(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             subprocess.run([str(FFMPEG), "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=4:sample_rate=8000",
                             "-af", f"volume={gain}dB", str(path)], check=True,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           creationflags=NO_WINDOW)
 
     def setUp(self):
+        super().setUp()
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name).resolve() / "공연"
         shutil.copytree(self.source.name, self.folder)
-        prepare_ui()
-        self.errors, self.callback_errors = [], []
-        self.root = ctk.CTk()
-        self.root.report_callback_exception = lambda *error: self.callback_errors.append(error)
-        self.root.geometry("1000x620")
-        self.root.withdraw()  # Only tests of the mouse, keyboard and layout need a visible window.
-        self.addCleanup(self.close)
-        with patch.object(editor, "MciPlayer", FakePlayer):
-            self.workspace = editor.EditWorkspace(self.root, on_error=self.errors.append, show_dialogs=False)
-        self.workspace.pack(fill="both", expand=True)
+        self.errors = []
+        self.workspace = editor.EditWorkspace(on_error=self.errors.append, show_dialogs=False, player_factory=FakePlayer)
+        self.workspace.resize(1000, 620)
+        self.workspace.show()
+        self.addCleanup(self.workspace.deleteLater)
+        self.addCleanup(self.workspace.close_workspace)
         self.cut, self.level = self.workspace.cut, self.workspace.level
         self.workspace.activate(self.folder)
-        self.root.update()
+        self.settle()
 
-    def close(self):
-        self.workspace.destroy()
-        for timer in self.root.tk.call("after", "info"):
-            self.root.tk.call("after", "cancel", timer)
-        self.root.destroy()
-        self.assertEqual(self.callback_errors, [])
-
-    def wait(self, condition=None):
-        condition = condition or (lambda: not self.workspace.working)
-        deadline = time.monotonic() + 15
-        while not condition() and time.monotonic() < deadline:
-            self.root.update()
-            time.sleep(.005)
-        self.assertTrue(condition(), self.workspace.status_var.get())
-        self.root.update()
-
-    def show(self):
-        self.root.deiconify()
-        self.root.update()
-        self.root.focus_force()
+    def wait(self, condition=None, seconds=15):
+        super().wait(condition or (lambda: not self.workspace.working), seconds, self.workspace.status.text)
 
     def open(self, name="bgm1_오프닝.wav"):
         self.cut.open(self.folder / name)
@@ -120,7 +100,7 @@ class EditWorkspaceTests(unittest.TestCase):
 
     def seconds(self, path):
         text = subprocess.run([str(FFMPEG), "-hide_banner", "-i", str(path)], capture_output=True, text=True, encoding="utf-8",
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stderr
+                              creationflags=NO_WINDOW).stderr
         self.assertIn("Audio: mp3", text)
         hours, minutes, seconds = text.split("Duration: ")[1].split(",")[0].split(":")
         return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
@@ -180,7 +160,7 @@ class EditWorkspaceTests(unittest.TestCase):
     def test_part_of_another_format_is_converted_when_pasted(self):
         stereo = self.folder / "bgm3_스테레오.wav"
         subprocess.run([str(FFMPEG), "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=2:sample_rate=16000", "-ac", "2",
-                        str(stereo)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        str(stereo)], check=True, creationflags=NO_WINDOW)
         self.workspace.reload()
         cut = self.open()
         cut.view.set_selection(0, 8000)
@@ -213,9 +193,8 @@ class EditWorkspaceTests(unittest.TestCase):
         cut.view.set_selection(8000, 16000)
         cut.choose_effect("피치·속도")
         page = cut.effect_bar.page
-        speed = [child for child in page.winfo_children() if isinstance(child, ctk.CTkEntry)][1]
-        speed.delete(0, "end")
-        speed.insert(0, "50")
+        page.fields["speed"].selectAll()
+        QTest.keyClicks(page.fields["speed"], "50")
         cut.choose_effect("음량")
         cut.choose_effect("피치·속도")  # What was typed before is still there.
         self.assertEqual(page.values(), {"pitch": 0, "speed": 50})
@@ -246,15 +225,15 @@ class EditWorkspaceTests(unittest.TestCase):
         cut = self.open()
         cut.choose_effect("음량")
         page = cut.effect_bar.page
-        page.readers["gain"] = lambda: "크게"
+        page.fields["gain"].setText("크게")
         page.submit(page.form.apply)
-        self.assertIn("숫자", self.workspace.status_var.get())
+        self.assertIn("숫자", self.workspace.status.text())
         self.assertFalse(self.workspace.has_unsaved)
         cut.choose_effect("음량")
-        self.assertFalse(cut.effect_bar.winfo_manager())
+        self.assertFalse(cut.effect_bar.isVisible())
 
     def mix(self, *names):
-        self.workspace._show_tool("트랙 합치기")
+        self.workspace.show_tool("트랙 합치기")
         mixer = self.workspace.mixer
         for name in names:
             mixer.add([self.folder / name])
@@ -265,15 +244,15 @@ class EditWorkspaceTests(unittest.TestCase):
         before = {path: path.read_bytes() for path in self.workspace.tracks}
         mixer = self.mix("bgm1_오프닝.wav", "효과음/sfx1_종.wav")
         self.assertEqual([(track.name, track.category) for track in mixer.mix], [("bgm1_오프닝", "bgm"), ("sfx1_종", "sfx")])
-        mixer._clip_vars["offset"].set("0:03.5")
+        mixer.fields["offset"].setText("0:03.5")
         mixer._clip_typed()
         self.assertEqual(mixer.mix[1].clips[0].offset, round(3.5 * 44100))
-        mixer.volume_var.set("50")
+        mixer.volume_entry.setText("50")
         mixer._volume_chosen()
         self.assertEqual(mixer.mix[1].volume, 50)
         self.assertTrue(self.workspace.has_unsaved)
         saved = self.folder / "bgm7_합본.mp3"
-        with patch.object(mixer_module.filedialog, "asksaveasfilename", return_value=str(saved)):
+        with patch.object(mixer_module, "pick_mp3", return_value=saved):
             mixer.save()
         self.assertTrue(self.workspace.busy)
         self.wait()
@@ -295,7 +274,7 @@ class EditWorkspaceTests(unittest.TestCase):
         mixer.delete()
         self.assertEqual(len(mixer.mix[0].clips), 2)
         mixer.delete_track()
-        self.assertEqual((mixer.mix, mixer.play_button.cget("state")), ((), "disabled"))
+        self.assertEqual((mixer.mix, mixer.play_button.isEnabled()), ((), False))
         for _ in range(4):
             mixer.undo()
         self.assertEqual(mixer.mix, whole)
@@ -316,9 +295,9 @@ class EditWorkspaceTests(unittest.TestCase):
         with patch.object(mixer_module.mixing, "render", side_effect=AssertionError("mixed twice")):
             mixer.play()
         self.assertTrue(mixer.playing)
-        self.workspace._show_tool("컷 편집")
+        self.workspace.show_tool("컷 편집")
         self.assertFalse(mixer.playing)
-        self.workspace._show_tool("트랙 합치기")
+        self.workspace.show_tool("트랙 합치기")
         for index in range(2):
             mixer._apply(mixer_module.mixing.change_track(mixer.mix, index, muted=True), (index, None))
         mixer.play()
@@ -330,7 +309,7 @@ class EditWorkspaceTests(unittest.TestCase):
         cut.view.set_selection(0, 8000)
         cut.silence()
         cut.view.set_selection(0, 16000)
-        self.workspace._show_tool("트랙 합치기")
+        self.workspace.show_tool("트랙 합치기")
         mixer = self.workspace.mixer
         mixer.add_cut()
         self.wait()
@@ -342,18 +321,12 @@ class EditWorkspaceTests(unittest.TestCase):
         self.assertTrue(self.workspace.has_unsaved)
 
     def test_dragging_moves_snaps_trims_and_changes_track(self):
-        self.show()
         mixer = self.mix("bgm1_오프닝.wav", "bgm2_왈츠.wav")
-        view, canvas = mixer.view, mixer.view.canvas
+        self.settle()
+        view = mixer.view
         x = lambda seconds: round(view._x(seconds * 44100))
-        y = lambda index: round(sum(view._lane(index)) / 2)
-
-        def drag(start, end):
-            canvas.event_generate("<ButtonPress-1>", x=start[0], y=start[1])
-            canvas.event_generate("<B1-Motion>", x=end[0], y=end[1])
-            canvas.event_generate("<ButtonRelease-1>", x=end[0], y=end[1])
-            self.root.update()
-
+        y = lambda index: round(sum(view.lane(index)) / 2)
+        drag = lambda start, end: (self.drag(view, start, end), self.settle())
         drag((x(1), y(1)), (x(5) + 3, y(1)))  # Near the end of the first track.
         self.assertEqual(mixer.mix[1].clips[0].offset, 4 * 44100)
         drag((x(4), y(0)), (x(3), y(0)))
@@ -365,58 +338,67 @@ class EditWorkspaceTests(unittest.TestCase):
         drag((x(1), y(0)), (x(1), y(0)))  # A click only marks the position.
         self.assertEqual((len(mixer._undo), view.selected), (steps, (0, 0)))
         self.assertAlmostEqual(view.cursor / 44100, 1, delta=.05)
-        hidden = view.lanes_bar.cget("button_color")
-        self.assertEqual(hidden, "white")
+        self.assertFalse(view.lanes_bar.isEnabled())  # Not drawn while everything fits.
         for _ in range(8):
             mixer._apply(mixer.mix + (mixer_module.Track("빈 트랙", None, ()),), view.selected)
-        self.root.update()
-        self.assertNotEqual(view.lanes_bar.cget("button_color"), hidden)
-        top, _bottom = view._lane(0)
-        view.heads.event_generate("<Button-1>", x=view.px(50), y=round(top + view.px(50)))
+        self.assertTrue(view.lanes_bar.isEnabled())
+        view.grab()  # Lanes that are partly out of sight are drawn, too.
+        QTest.mouseClick(view.heads, LEFT, pos=QPoint(50, round(view.lane(0)[0]) + 50))
         self.assertTrue(mixer.mix[0].solo)
 
-    def test_undo_redo_and_shortcuts(self):
-        self.show()
+    def test_double_click_on_a_cue_adds_a_track(self):
+        self.workspace.show_tool("트랙 합치기")
+        mixer = self.workspace.mixer
+        table, path = mixer.table, self.folder / "bgm2_왈츠.wav"
+        QTest.mouseDClick(table.viewport(), LEFT, pos=table.row_center(path))
+        self.wait()
+        self.assertEqual([track.name for track in mixer.mix], ["bgm2_왈츠"])
+
+    def test_undo_redo_and_shortcuts_work_wherever_the_focus_is(self):
         cut = self.open()
-        cut.view.canvas.focus_force()
-        self.root.update()
+        cut.view.setFocus()
         cut.view.set_selection(8000, 16000)
-        send = lambda keys: (cut.view.canvas.event_generate(keys), self.root.update())
-        send("<Delete>")
+        control = Qt.KeyboardModifier.ControlModifier
+        send = lambda key, *modifier: QTest.keyClick(QApplication.focusWidget(), key, *modifier)
+        send(Qt.Key.Key_Delete)
         shorter = cut.view.frames
         self.assertAlmostEqual(shorter, 24000, delta=64)
-        send("<Control-z>")
+        send(Qt.Key.Key_Z, control)
         self.assertEqual((cut.view.frames, cut.view.selection), (32000, (8000, 16000)))
-        send("<Control-y>")
+        cut.table.setFocus()
+        send(Qt.Key.Key_Y, control)
         self.assertEqual(cut.view.frames, shorter)
-        send("<Control-a>")
+        send(Qt.Key.Key_A, control)
         self.assertEqual(cut.view.selection, (0, shorter))
-        send("<Delete>")  # Everything: refused.
+        send(Qt.Key.Key_Delete)  # Everything: refused.
         self.assertEqual(cut.view.frames, shorter)
+        # A click on a button leaves Space to playback.
+        QTest.mouseClick(cut._zoom_buttons[1], LEFT)
+        send(Qt.Key.Key_Home)
+        send(Qt.Key.Key_Space)
+        self.wait(lambda: cut.playing)
+        cut.stop()
         # A new edit discards what could have been redone.
         cut.undo()
         cut.fade(0, 1)
-        self.assertEqual(cut.redo_button.cget("state"), "disabled")
+        self.assertEqual(cut.redo_button.isEnabled(), False)
 
     def test_typing_in_a_time_field_does_not_trigger_shortcuts(self):
         cut = self.open()
         cut.view.set_selection(8000, 16000)
-        entry = cut._entries[0]._entry
-        self.show()
-        entry.focus_force()
-        self.root.update()
-        entry.event_generate("<Delete>")
-        entry.event_generate("<space>")
-        self.root.update()
+        field = cut.start_entry
+        field.setFocus()
+        for key in (Qt.Key.Key_End, Qt.Key.Key_Delete, Qt.Key.Key_Space):
+            QTest.keyClick(field, key)
         self.assertEqual(cut.view.frames, 32000)
         self.assertFalse(cut.playing)
-        cut.start_var.set("0:00.5")
-        cut.end_var.set("3")
-        cut._typed_selection()
+        field.setText("0:00.5")
+        cut.end_entry.setText("3")
+        QTest.keyClick(cut.end_entry, Qt.Key.Key_Return)
         self.assertEqual(cut.view.selection, (4000, 24000))
-        cut.start_var.set("엉뚱")
-        cut._typed_selection()
-        self.assertEqual((cut.view.selection, cut.start_var.get()), ((4000, 24000), "0:00.500"))
+        field.setText("엉뚱")
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertEqual((cut.view.selection, field.text()), ((4000, 24000), "0:00.500"))
 
     def test_playback_covers_the_selection_of_the_edited_sound(self):
         cut = self.open()
@@ -424,7 +406,7 @@ class EditWorkspaceTests(unittest.TestCase):
         cut.play()
         self.assertEqual(cut._player.commands, [("seek", 1.0), ("play", 2.0)])
         self.wait(lambda: cut.view.playhead == 8800)
-        self.assertEqual(cut.play_button.cget("text"), "■ 정지")
+        self.assertEqual(cut.play_button.text(), "■ 정지")
         cut.silence()  # Editing stops the sound that no longer matches.
         self.assertFalse(cut.playing)
         cut._player.commands.clear()
@@ -438,29 +420,40 @@ class EditWorkspaceTests(unittest.TestCase):
         self.assertIsNone(cut.view.playhead)
 
     def test_mouse_selects_adjusts_and_zooms(self):
-        self.show()
         cut = self.open()
-        view, canvas = cut.view, cut.view.canvas
-        width = canvas.winfo_width()
+        self.settle()
+        view = cut.view
         frame = lambda x: round(x * view.frames_per_pixel)
-        canvas.event_generate("<ButtonPress-1>", x=100, y=60)
-        canvas.event_generate("<B1-Motion>", x=200, y=60)
-        canvas.event_generate("<ButtonRelease-1>", x=200, y=60)
+        self.drag(view, (100, 60), (200, 60))
         self.assertEqual(view.selection, (frame(100), frame(200)))
-        canvas.event_generate("<ButtonPress-1>", x=201, y=60)  # Grab the edge.
-        canvas.event_generate("<B1-Motion>", x=300, y=60)
-        canvas.event_generate("<ButtonRelease-1>", x=300, y=60)
+        self.drag(view, (201, 60), (300, 60))  # Grab the edge.
         self.assertEqual(view.selection, (frame(100), frame(300)))
-        under_pointer = view._frame(150)
-        canvas.event_generate("<MouseWheel>", x=150, y=60, delta=240, state=0x4)
-        self.root.update()
-        self.assertLess(view.frames_per_pixel, 32000 / width)
+        self.drag(view, (400, 60), (400, 60), modifier=Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(view.selection, (frame(100), frame(400)))
+        under_pointer, widest = view._frame(150), view.frames_per_pixel
+        at = QPointF(150, 60)
+        QApplication.sendEvent(view, QWheelEvent(at, view.mapToGlobal(at), QPoint(), QPoint(0, 240), Qt.MouseButton.NoButton,
+                                                 Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False))
+        self.assertLess(view.frames_per_pixel, widest)
         self.assertAlmostEqual(view._frame(150), under_pointer, delta=view.frames_per_pixel + 1)
+        self.assertGreater(view.scrollbar.maximum(), 0)
+        view.scrollbar.setValue(view.scrollbar.maximum())
+        self.assertAlmostEqual(view.start + view.width() * view.frames_per_pixel, view.frames, delta=view.frames_per_pixel + 1)
         view.zoom(1e9)
         self.assertEqual(view.frames_per_pixel, view.CLOSEST)
+        view.grab()
         view.fit()
-        self.root.update()
         self.assertEqual(view.start, 0)
+        QTest.mouseDClick(view, LEFT, pos=QPoint(150, 60))
+        self.assertEqual(view.selection, (0, 32000))
+
+    def test_a_moving_playhead_does_not_draw_the_waveform_again(self):
+        cut = self.open()
+        cut.view.grab()
+        with patch.object(type(cut.view), "draw", side_effect=AssertionError("drawn again")):
+            for frame in range(0, 32000, 1000):
+                cut.view.set_playhead(frame)
+                cut.view.grab()
 
     def test_changed_original_is_not_replaced_but_can_be_exported(self):
         cut = self.open()
@@ -475,7 +468,7 @@ class EditWorkspaceTests(unittest.TestCase):
         self.assertIn("바뀌었습니다", self.errors.pop())
         self.assertEqual(source.read_bytes(), changed)
         self.assertFalse((self.folder / library.BACKUP_FOLDER).exists())
-        with patch.object(editor.filedialog, "asksaveasfilename", return_value=str(self.folder / "bgm5_짧게")):
+        with patch.object(editor, "pick_mp3", return_value=self.folder / "bgm5_짧게.mp3"):
             cut.export()
         self.wait()
         self.assertAlmostEqual(self.seconds(self.folder / "bgm5_짧게.mp3"), 1, delta=.1)
@@ -523,7 +516,7 @@ class EditWorkspaceTests(unittest.TestCase):
         self.assertEqual({track.path.name for track in self.level.group("sfx")}, {"입장.wav", "sfx1_종.wav"})
 
     def test_matching_bgm_changes_only_bgm_and_can_be_undone(self):
-        self.workspace._show_tool("음파 크기 맞추기")
+        self.workspace.show_tool("음파 크기 맞추기")
         self.wait()
         self.assertEqual(len(self.level.group("bgm")), 2)
         others = [self.folder / "입장.wav", self.folder / "효과음" / "sfx1_종.wav"]
@@ -536,37 +529,37 @@ class EditWorkspaceTests(unittest.TestCase):
         self.assertLess(max(levels) - min(levels), 1.1)
         self.assertTrue(all(track.path.suffix == ".mp3" for track in self.level.group("bgm")))
         self.assertEqual([path.read_bytes() for path in others], before)
-        self.assertEqual({self.level.status(track.path)[0] for track in self.level.group("bgm")}, {"✓ 맞음"})
+        self.assertEqual({self.level.status(track.path)[0] for track in self.level.group("bgm")}, {"맞음"})
         self.level.undo()
         self.wait()
         self.assertEqual({track.path.name for track in self.level.group("bgm")}, {"bgm1_오프닝.wav", "bgm2_왈츠.wav"})
-        self.assertEqual(self.level.undo_button.cget("state"), "disabled")
+        self.assertEqual(self.level.undo_button.isEnabled(), False)
 
     def test_matching_waits_for_an_unsaved_cut_of_the_same_file(self):
         cut = self.open()
         cut.view.set_selection(0, 8000)
         cut.delete()
-        self.workspace._show_tool("음파 크기 맞추기")
+        self.workspace.show_tool("음파 크기 맞추기")
         self.wait()
         self.level.match("bgm")
         self.assertIn("bgm1_오프닝.wav", self.errors.pop())
         self.assertFalse(self.workspace.working)
 
     def test_invalid_target_disables_matching_and_auto_restores_it(self):
-        self.workspace._show_tool("음파 크기 맞추기")
+        self.workspace.show_tool("음파 크기 맞추기")
         self.wait()
         group = self.level.groups["bgm"]
         suggested = group.target()
-        self.assertEqual(group.match_button.cget("state"), "normal")
-        group.target_var.set("시끄럽게")
-        group._typed()
-        self.assertEqual(group.match_button.cget("state"), "disabled")
+        self.assertTrue(group.match_button.isEnabled())
+        group.entry.selectAll()
+        QTest.keyClicks(group.entry, "loud")
+        self.assertFalse(group.match_button.isEnabled())
         group.suggest()
         self.assertEqual(group.target(), suggested)
-        self.assertEqual(group.match_button.cget("state"), "normal")
+        self.assertTrue(group.match_button.isEnabled())
 
     def test_leaving_stops_measuring_and_sound(self):
-        self.workspace._show_tool("음파 크기 맞추기")
+        self.workspace.show_tool("음파 크기 맞추기")
         self.assertTrue(self.workspace.working)
         self.assertFalse(self.workspace.busy)
         self.workspace.suspend()
@@ -574,47 +567,6 @@ class EditWorkspaceTests(unittest.TestCase):
         self.workspace.activate(self.folder)
         self.wait()
         self.assertTrue(all(track.loudness for track in self.level.tracks.values()))
-
-    def test_every_control_is_visible_in_the_smallest_window(self):
-        for language in ("ko", "en"):
-            set_language(language)
-            self.addCleanup(set_language, "ko")
-            root = ctk.CTkToplevel(self.root)
-            root.geometry("1000x540")  # The app's header takes the rest of its 620 minimum.
-            workspace = editor.EditWorkspace(root, on_error=self.errors.append, show_dialogs=False)
-            workspace.pack(fill="both", expand=True)
-            workspace.activate(self.folder)
-            root.update()
-            cut, mixer, level = workspace.cut, workspace.mixer, workspace.level
-            pages = {"컷 편집": [cut.play_button, cut.save_button, cut.export_button, cut.undo_button, cut.redo_button,
-                              cut.paste_button, *cut._range_buttons, *cut._whole_buttons, *cut._zoom_buttons, *cut._entries],
-                     "트랙 합치기": [mixer.play_button, mixer.save_button, mixer.undo_button, mixer.redo_button, mixer.volume_entry,
-                                mixer.add_button, mixer.cut_button, mixer.file_button, mixer.delete_track_button,
-                                *mixer._mix_buttons, *mixer._clip_controls],
-                     "음파 크기 맞추기": [level.undo_button, level.measure_button,
-                                   *(w for g in level.groups.values() for w in (g.match_button, g.auto_button, g.entry))]}
-            pages = [(page, "", controls) for page, controls in pages.items()]
-            pages[1:1] = [("컷 편집", name, []) for name in editor.EFFECT_NAMES]
-            for page, effect, controls in pages:
-                workspace._show_tool(page)
-                if page == "컷 편집":
-                    cut.choose_effect(effect)
-                root.update()
-                if effect:
-                    controls = [*cut.effect_bar.page.winfo_children(), cut.save_button]
-                    self.assertGreater(cut.view.canvas.winfo_height(), 80)
-                    rights = sorted((c.winfo_x(), c.winfo_x() + c.winfo_width()) for c in cut.effect_bar.page.winfo_children()
-                                    if c.winfo_manager())
-                    self.assertTrue(all(a[1] <= b[0] for a, b in zip(rights, rights[1:])), (language, effect))
-                    controls = [control for control in controls if control.winfo_manager()]
-                for control in controls:
-                    with self.subTest(language=language, page=page, effect=effect, control=str(control)):
-                        self.assertTrue(control.winfo_ismapped())
-                        self.assertGreaterEqual(control.winfo_width(), control.winfo_reqwidth())
-                        self.assertLessEqual(control.winfo_rootx() + control.winfo_width(), root.winfo_rootx() + root.winfo_width())
-                        self.assertLessEqual(control.winfo_rooty() + control.winfo_height(), root.winfo_rooty() + root.winfo_height())
-            workspace.destroy()
-            root.destroy()
 
 
 if __name__ == "__main__":

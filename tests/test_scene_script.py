@@ -7,11 +7,17 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from support import LEFT, QtCase
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QColor
+from PySide6.QtTest import QTest
+
 from i18n import set_language
-from scene_script import (ScriptDocument, ScriptError, ScriptViewerFrame, annotation_path,
+from ui_theme import Button
+from scene_script import (CueDialog, ScriptDocument, ScriptError, ScriptViewerFrame, annotation_path,
                           load_annotations, read_script, save_annotations, validate_annotation)
 
-# Messages are asserted in Korean, whatever language Windows displays.
+# Messages are asserted in Korean, whatever language the system displays.
 set_language("ko")
 
 
@@ -143,43 +149,31 @@ class ScriptDocumentTests(unittest.TestCase):
         frame.on_cue.assert_called_once_with("fade_out", "13.5")
 
 
-class ScriptViewerGuiTests(unittest.TestCase):
+class ScriptViewerGuiTests(QtCase):
     def setUp(self):
-        import customtkinter as ctk
-        from ui_theme import prepare_ui
-        prepare_ui()
-        self.root = ctk.CTk()
-        self.root.withdraw()
+        super().setUp()
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.folder = Path(self.temporary.name)
         self.errors = []
-        self.root.report_callback_exception = lambda *error: self.errors.append(error)
         self.callback = Mock()
-        self.viewer = ScriptViewerFrame(self.root, self.callback, on_error=self.errors.append)
-        self.viewer.pack(fill="both", expand=True)
-        self.root.update_idletasks()
-
-    def tearDown(self):
-        self.viewer.close()
-        for timer in self.root.tk.call("after", "info"):
-            self.root.tk.call("after", "cancel", timer)
-        self.root.destroy()
-        self.assertEqual(self.errors, [])
+        self.viewer = ScriptViewerFrame(self.callback, self.errors.append)
+        self.viewer.resize(520, 640)
+        self.viewer.show()
+        self.addCleanup(self.viewer.deleteLater)
+        self.addCleanup(self.viewer.close_document)
 
     def test_text_highlight_cue_and_reopen_persist_without_playback(self):
         path = self.folder / "대본.txt"
         path.write_text("첫 대사\n음악 시작\n마지막 대사", encoding="utf-8")
         self.viewer.open_file(path)
-        self.viewer.textbox._textbox.tag_add("sel", "2.0", "2.5")
-        with patch("scene_script.colorchooser.askcolor", return_value=((255, 255, 0), "#ffff00")):
+        self.viewer.text.select_range(5, 10)
+        self.assertEqual(self.viewer.text.selected_range(), (5, 10))
+        with patch("scene_script.QColorDialog.getColor", return_value=QColor("#ffff00")):
             self.viewer._add_style("highlight")
-        self.assertEqual(len(self.viewer.annotations), 1)
+        self.assertEqual({key: self.viewer.annotations[0][key] for key in ("start", "end", "color")}, {"start": 5, "end": 10, "color": "#ffff00"})
         cue = {"id": "cue", "kind": "cue", "start": 5, "end": 10, "target": "3", "action": "play"}
-        self.viewer.annotations.append(cue)
-        self.viewer._persist()
-        self.viewer._apply_styles()
-        self.viewer._refresh_cues()
+        self.viewer.add_cue(cue)
         self.viewer._show_cue(cue)
         self.callback.assert_not_called()
         self.viewer.open_file(path)
@@ -187,38 +181,118 @@ class ScriptViewerGuiTests(unittest.TestCase):
         self.callback.assert_not_called()
         self.viewer._execute_cue(cue)
         self.callback.assert_called_once_with("play", "3")
+        self.assertEqual(self.errors, [])
+
+    def test_positions_count_characters_even_after_an_emoji(self):
+        """Files written by earlier versions store character positions; Qt counts UTF-16 units."""
+        path = self.folder / "이모지.txt"
+        path.write_text("😀 웃음 😀 음악 시작", encoding="utf-8")
+        self.viewer.open_file(path)
+        self.viewer.text.select_range(7, 9)
+        self.assertEqual(self.viewer.text.textCursor().selectedText(), "음악")
+        self.assertEqual(self.viewer.text.selected_range(), (7, 9))
+        self.viewer.text.selectAll()
+        self.assertEqual(self.viewer.text.selected_range(), (0, len(self.viewer.document.text)))
+
+    def test_clicking_a_marked_line_selects_its_cue_and_only_go_plays(self):
+        path = self.folder / "대본.txt"
+        path.write_text("음악 시작 부분", encoding="utf-8")
+        self.viewer.open_file(path)
+        self.viewer.add_cue({"id": "cue", "kind": "cue", "start": 0, "end": 5, "target": "3", "action": "stop"})
+        QTest.mouseClick(self.viewer.text.viewport(), LEFT, pos=QPoint(20, 15))
+        self.assertEqual(self.viewer._selected_cue, "cue")
+        self.callback.assert_not_called()
+        self.settle()
+        go = next(child for child in self.viewer.cue_list.findChildren(Button) if child.text() == "GO")
+        go.click()
+        self.callback.assert_called_once_with("stop", "3")
+
+    def test_cue_window_checks_its_value_before_adding(self):
+        path = self.folder / "대본.txt"
+        path.write_text("음악 시작", encoding="utf-8")
+        self.viewer.open_file(path)
+        self.viewer._add_cue()
+        self.assertIn("선택해 주세요", self.errors.pop())
+        dialog = CueDialog(self.viewer, self.viewer.document, {"start": 0, "end": 2})
+        self.assertFalse(dialog.value.isEnabled())
+        dialog.action.setCurrentIndex(dialog.action.findData("volume"))
+        dialog.target.setText(" 2 ")
+        for wrong in ("", "101", "크게"):
+            dialog.value.setText(wrong)
+            dialog.add()
+            self.assertIn("수치를 확인", dialog.message.text())
+        dialog.value.setText("35")
+        dialog.add()
+        cue = self.viewer.annotations[0]
+        self.assertEqual((cue["action"], cue["target"], cue["value"], cue["start"], cue["end"]), ("volume", "2", 35, 0, 2))
+        self.assertEqual(load_annotations(self.viewer.document), self.viewer.annotations)
+
+    def test_a_changed_script_keeps_its_old_marks_as_a_backup(self):
+        path = self.folder / "대본.txt"
+        path.write_text("원본 대사", encoding="utf-8")
+        self.viewer.open_file(path)
+        self.viewer.add_cue({"id": "cue", "kind": "cue", "start": 0, "end": 2, "target": "1", "action": "play"})
+        old = annotation_path(self.viewer.document).read_bytes()
+        path.write_text("바뀐 원본 대사", encoding="utf-8")
+        self.viewer.open_file(path)
+        self.assertEqual(self.viewer.annotations, [])
+        self.assertIn("변경", self.viewer.status_label.text())
+        self.viewer.add_cue({"id": "new", "kind": "cue", "start": 0, "end": 2, "target": "1", "action": "play"})
+        backups = list(self.folder.glob("*.scene.json.backup-*"))
+        self.assertEqual([backup.read_bytes() for backup in backups], [old])
+
+    def test_docx_colours_are_shown(self):
+        from docx import Document
+        from docx.shared import RGBColor
+        path = self.folder / "공연.docx"
+        source = Document()
+        run = source.add_paragraph("보통 ").add_run("강조")
+        run.bold = True
+        run.font.color.rgb = RGBColor.from_string("1234AB")
+        source.save(path)
+        self.viewer.open_file(path)
+        self.viewer.text.select_range(3, 5)
+        shown = self.viewer.text.textCursor().charFormat()
+        self.assertEqual((shown.foreground().color().name(), shown.fontWeight()), ("#1234ab", 700))
 
     def test_pdf_renders_real_page_styles_and_closes_without_touching_source(self):
-        try:
-            import pymupdf as fitz
-        except ImportError:
-            self.skipTest("PyMuPDF is not installed")
+        import pymupdf as fitz
         path = self.folder / "대본.pdf"
         with fitz.open() as source:
-            source.new_page(width=300, height=400).insert_text((30, 40), "Scene 1. Music start.")
+            page = source.new_page(width=300, height=400)
+            page.draw_rect(fitz.Rect(30, 100, 270, 110), color=(0, 0, 0), fill=(0, 0, 0))
             source.new_page(width=400, height=300).insert_text((30, 40), "Scene 2.")
             source.save(path)
         original = path.read_bytes()
         self.viewer.open_file(path)
-        self.assertIsNotNone(self.viewer.pdf)
+        self.settle()
+        pdf = self.viewer.pdf
         self.viewer.annotations = [
             {"id": "hl", "kind": "highlight", "page": 0, "rect": [.05, .05, .95, .2], "color": "#ffff00"},
-            {"id": "color", "kind": "color", "page": 0, "rect": [.05, .2, .95, .3], "color": "#ff0000"},
-            {"id": "cue", "kind": "cue", "page": 0, "rect": [.05, .3, .95, .4], "target": "1", "action": "fade_in"},
+            {"id": "color", "kind": "color", "page": 0, "rect": [.05, .22, .95, .3], "color": "#ff0000"},
+            {"id": "cue", "kind": "cue", "page": 0, "rect": [.05, .5, .95, .6], "target": "1", "action": "fade_in"},
         ]
-        self.viewer._persist()
-        self.viewer._apply_styles()
-        self.viewer.pdf._render()
-        width, height = self.viewer.pdf.image_size
-        self.assertAlmostEqual(width / height, .75, places=2)
-        self.viewer.pdf.show_page(1)
-        self.viewer.pdf._render()
-        width, height = self.viewer.pdf.image_size
-        self.assertAlmostEqual(width / height, 4 / 3, places=2)
+        self.viewer._show_notes()
+        picture = pdf.canvas.picture
+        self.assertAlmostEqual(pdf.canvas.width() / pdf.canvas.height(), .75, places=2)
+        pixel = lambda x, y: picture.pixelColor(round(picture.width() * x), round(picture.height() * y)).getRgb()[:3]
+        self.assertEqual(pixel(.5, .1), (255, 255, 153))      # Marked paper.
+        self.assertEqual(pixel(.5, 105 / 400), (255, 0, 0))   # Black ink in the note's colour.
+        self.assertEqual(pixel(.5, .23), (255, 255, 255))     # Paper beside it stays white.
+        QTest.mouseClick(pdf.canvas, LEFT, pos=QPoint(pdf.canvas.width() // 2, round(pdf.canvas.height() * .55)))
+        self.assertEqual(self.viewer._selected_cue, "cue")
+        self.assertIsNone(pdf.selection)
+        w, h = pdf.canvas.width(), pdf.canvas.height()
+        self.drag(pdf.canvas, (w * .2, h * .7), (w * .6, h * .8))
+        for value, expected in zip(self.viewer._selection()["rect"], (.2, .7, .6, .8)):
+            self.assertAlmostEqual(value, expected, delta=.01)
+        pdf.show_page(1)
+        self.assertAlmostEqual(pdf.canvas.width() / pdf.canvas.height(), 4 / 3, places=2)
         self.callback.assert_not_called()
         self.assertEqual(path.read_bytes(), original)
-        self.viewer.close()
-        self.viewer.close()
+        self.viewer.close_document()
+        self.viewer.close_document()
+        self.assertEqual(self.errors, [])
 
 
 if __name__ == "__main__":

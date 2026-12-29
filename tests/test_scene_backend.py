@@ -21,12 +21,12 @@ import backend
 import scene_backend
 from scene_video import convert_scene_video
 import i18n
-from support import FFMPEG, link_ffmpeg, touch_ffmpeg
+from support import FFMPEG, NO_WINDOW, link_tool, touch_ffmpeg
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SYNTH = backend.tool_path("fluidsynth")
 TEST_ROOT = ROOT / ".test-work"
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def setUpModule():
@@ -173,24 +173,20 @@ class SceneMidiTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.workspace = Path(temporary.name)
         self.runtime = self.workspace / "vendor" / "fluidsynth"
-        self.runtime.mkdir(parents=True)
         self.source = self.workspace / "학교 방송 음악.MIDI"
         self.source.write_bytes(self.MIDI_NOTE)
         self.enterContext(patch.object(backend, "app_dir", return_value=self.workspace))
 
     def _link_runtime(self):
-        runtime = ROOT / "vendor" / "fluidsynth"
-        if not (runtime / "fluidsynth.exe").is_file() or not (runtime / "FluidR3_GM.sf3").is_file():
+        if not SYNTH.is_file() or not SYNTH.with_name("FluidR3_GM.sf3").is_file():
             self.skipTest("Bundled FluidSynth and FluidR3 are required")
-        for entry in runtime.iterdir():
-            if entry.is_file():
-                os.link(entry, self.runtime / entry.name)
+        link_tool(self.workspace, "fluidsynth")
 
     def test_real_preview_and_mp3_conversion_use_the_bundled_soundfont(self):
         self._link_runtime()
         if not FFMPEG.is_file():
             self.skipTest("Bundled FFmpeg is required")
-        link_ffmpeg(self.workspace)
+        link_tool(self.workspace, "ffmpeg")
         runner = RecordingRunner()
         preview = scene_backend.render_midi_preview(self.source, self.workspace / "미리 듣기.wav", runner)
         with wave.open(str(preview), "rb") as rendered:
@@ -236,8 +232,9 @@ class SceneMidiTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), invalid)
 
     def test_cancelled_midi_render_never_starts_ffmpeg_or_publishes_mp3(self):
-        for sidecar in (self.runtime / "fluidsynth.exe", self.runtime / "FluidR3_GM.sf3"):
-            sidecar.touch()
+        self.runtime.mkdir(parents=True)
+        for sidecar in (SYNTH.name, "FluidR3_GM.sf3"):
+            (self.runtime / sidecar).touch()
         touch_ffmpeg(self.workspace)
         runner = RecordingRunner()
 
@@ -254,8 +251,9 @@ class SceneMidiTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), self.MIDI_NOTE)
 
     def test_preview_keeps_existing_file_and_mp4_rejects_midi(self):
-        for sidecar in (self.runtime / "fluidsynth.exe", self.runtime / "FluidR3_GM.sf3"):
-            sidecar.touch()
+        self.runtime.mkdir(parents=True)
+        for sidecar in (SYNTH.name, "FluidR3_GM.sf3"):
+            (self.runtime / sidecar).touch()
         runner = RecordingRunner()
         with self.assertRaises(backend.AppError):
             scene_backend.render_midi_preview(self.source, self.source, runner)
@@ -276,9 +274,9 @@ class SceneMediaIntegrationTests(unittest.TestCase):
         cls.server = None
         cls.directory_patch = None
         try:
-            cls.ffmpeg = ffmpeg = str(link_ffmpeg(cls.workspace))
-            if (ROOT / "vendor" / "deno.exe").is_file():
-                os.link(ROOT / "vendor" / "deno.exe", cls.workspace / "vendor" / "deno.exe")
+            cls.ffmpeg = ffmpeg = str(link_tool(cls.workspace, "ffmpeg"))
+            if backend.tool_path("deno").is_file():
+                link_tool(cls.workspace, "deno")
             cls.fixtures = cls.workspace / "fixtures"
             cls.fixtures.mkdir()
             cls.wav = cls.fixtures / "원본 음원.wav"
@@ -402,7 +400,7 @@ class SceneMediaIntegrationTests(unittest.TestCase):
     def test_unreadable_audio_returns_ffmpeg_error_and_preserves_original(self):
         invalid = self.fixtures / "invalid.wav"
         invalid.write_bytes(b"not an audio file")
-        with self.assertRaisesRegex(backend.AppError, "ffmpeg.exe"):
+        with self.assertRaisesRegex(backend.AppError, "ffmpeg"):
             scene_backend.convert_scene_file(invalid, "18", "실패 확인", RecordingRunner())
         self.assertEqual(invalid.read_bytes(), b"not an audio file")
         self.assertFalse((self.workspace / "Downloads" / "bgm18_실패 확인.mp3").exists())
