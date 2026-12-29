@@ -62,6 +62,7 @@ jobs:
   appimage:
     # An ordinary account on an ordinary desktop system, with nothing of the build container.
     needs: build
+    if: ${{ !cancelled() }}  # Another system may have had no free machine.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

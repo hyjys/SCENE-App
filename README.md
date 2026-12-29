@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Windows 10(1809)·11, x64 | `sceneapp-{version}-windows-x64-setup.exe` | 설치 후 시작 메뉴에서 실행 |
 | 〃 설치 없이 | `scene-app.zip` | 쓰기 가능한 폴더에 전체를 풀고 `sceneapp.exe` 실행 |
-| macOS 14 이상, Apple Silicon | `sceneapp-{version}-macos-arm64.dmg` | SCENE App을 응용 프로그램 폴더로 옮겨 실행 |
+| macOS 14 이상, Apple Silicon | `sceneapp-{version}-macos-arm64.dmg`(v2.0은 준비되는 대로 추가) | SCENE App을 응용 프로그램 폴더로 옮겨 실행 |
 | Linux x86_64, glibc 2.34 이상 | `sceneapp-{version}-linux-x86_64.AppImage` | 실행 권한을 주고(`chmod +x`) 바로 실행 |
 | 〃 폴더로 사용 | `sceneapp-{version}-linux-x86_64.tar.xz` | 압축을 풀고 `SCENE-App/sceneapp` 실행 |
 
