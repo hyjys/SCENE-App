@@ -256,7 +256,8 @@ def dress() -> None:
             if path.is_file() and (path.suffix in {".dylib", ".so"} or os.access(path, os.X_OK)):
                 run("codesign", "--force", "--sign", "-", path)
     files = {path.relative_to(STAGE).as_posix(): {"bytes": path.stat().st_size, "sha256": digest(path)}
-             for path in sorted(STAGE.rglob("*")) if path.is_file() and not path.is_symlink()}
+             for path in sorted(STAGE.rglob("*")) if path.is_file() and not path.is_symlink()
+             and path.parent != STAGE / "Contents" / "_CodeSignature"}  # Signing the macOS bundle below writes it anew.
     place_text("manifest.json", json.dumps({
         "application": "SCENE App", "version": VERSION, "license": "AGPL-3.0-or-later", "source": SOURCE_URL, "target": TARGET,
         "python": sys.version.split()[0], "dependencies": {name: importlib.metadata.version(name) for name in (*QT_PACKAGES, *NOTICE_PACKAGES)},
