@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Iterator
+from contextlib import contextmanager
 import importlib.metadata
 import importlib.util
 import json
@@ -37,8 +39,9 @@ BYTECODE_PACKAGES = ("yt_dlp", "pymupdf")
 # What yt-dlp uses when it is there; Nuitka cannot see these imports either.
 YT_DLP_USES = ("brotli", "certifi", "Cryptodome", "mutagen", "requests", "urllib3", "websockets", "yt_dlp_ejs")
 UNWANTED = {"tkinter", "idlelib", "turtle", "test", "lib2to3", "ensurepip", "venv"}
+QT_PACKAGES = ("pyside6-essentials", "pyside6-addons", "shiboken6")
 # Nuitka's runtime is part of the program, so its licence belongs to the notices.
-NOTICE_PACKAGES = ("pyside6-essentials", "pyside6-addons", "shiboken6", "yt-dlp", "yt-dlp-ejs", "brotli", "certifi", "charset-normalizer",
+NOTICE_PACKAGES = ("yt-dlp", "yt-dlp-ejs", "brotli", "certifi", "charset-normalizer",
                    "idna", "mutagen", "pycryptodomex", "requests", "urllib3", "websockets", "python-docx", "pymupdf", "lxml",
                    "typing-extensions", "nuitka")
 
@@ -87,6 +90,22 @@ def place_bytecode() -> None:
                 shutil.copy2(path, target)
 
 
+@contextmanager
+def without_chromium_backend() -> Iterator[None]:
+    """Hide Qt WebView's Chromium plugin. Its libraries are not installed, which stops Nuitka on macOS."""
+    found = [path for path in package_folder("PySide6").rglob("*qtwebview_webengine*") if path.is_file()]
+    hidden = {path: BUILD / "hidden" / path.name for path in found}
+    try:
+        for path, away in hidden.items():
+            away.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(path, away)
+        yield
+    finally:
+        for path, away in hidden.items():
+            if away.exists():
+                shutil.move(away, path)
+
+
 def compile_app() -> None:
     """Compile to a folder with the program and its libraries, which starts without unpacking."""
     output = BUILD / "nuitka"
@@ -108,10 +127,13 @@ def compile_app() -> None:
         # Nuitka's usual tool cannot read paths with Korean characters.
         options += ["--windows-console-mode=disable", "--experimental=force-dependencies-pefile",
                     f"--user-plugin={ROOT / 'tools' / 'nuitka_dll_cache.py'}"]
+        # The linker misreads such a path in the argument file it gets from Nuitka, but not here.
+        os.environ["LINK"] = f'/LIBPATH:"{Path(sys.base_prefix) / "libs"}"'
     if MACOS:
         options += ["--macos-app-name=SCENE App", f"--macos-app-version={VERSION}", "--macos-app-icon=none",
                     "--macos-signed-app-name=io.github.hyjys.scene-app"]
-    run(sys.executable, "-m", "nuitka", *options, ROOT / "scene_app.py", cwd=ROOT)
+    with without_chromium_backend():
+        run(sys.executable, "-m", "nuitka", *options, ROOT / "scene_app.py", cwd=ROOT)
     shutil.rmtree(STAGE.parent, ignore_errors=True)
     STAGE.parent.mkdir(parents=True)
     shutil.copytree(output / ("scene_app.app" if MACOS else "scene_app.dist"), STAGE, symlinks=True)
@@ -135,7 +157,7 @@ def notices() -> str:
     return (
         "Bundled third-party tools\n\n"
         f"SCENE App v{VERSION}: AGPL-3.0-or-later; see LICENSE.\nSource: {SOURCE_URL}\n"
-        "Qt and Qt for Python (PySide6): LGPL-3.0-only; the Qt libraries are separate files that you may replace.\n"
+        "Qt and Qt for Python (PySide6): LGPL-3.0-only, see licenses/Qt; the Qt libraries are separate files that you may replace.\n"
         "Qt sources: third-party-qt-sources on the same release page.\n"
         "Nuitka runtime: AGPL-3.0 with the Nuitka Runtime Library Exception; see licenses/nuitka.\n"
         "yt-dlp Python module: Unlicense; yt-dlp-ejs: Unlicense (bundled JS: MIT/ISC).\n"
@@ -194,6 +216,8 @@ def dress() -> None:
         place(path, f"assets/fonts/{path.name}")
     for name in ("DENO-LICENSE.txt", "FLUIDSYNTH-LICENSE.txt", "FLUIDR3-LICENSE.txt", "MIDI-DEPENDENCY-LICENSES.txt"):
         place(VENDOR / name, f"licenses/{name}")
+    for name in ("LGPL-3.0.txt", "GPL-3.0.txt"):  # The first builds on the second.
+        place(VENDOR / name, f"licenses/Qt/{name}")
     place(VENDOR / "EJS-THIRD-PARTY-LICENSES.txt", "licenses/yt-dlp-ejs/JS-DEPENDENCIES.txt")
     for name in ("ffmpeg", "deno", "fluidsynth", "midi-sources"):
         place(VENDOR / f"{name}.json", f"vendor/{name}.json")
@@ -228,7 +252,7 @@ def dress() -> None:
              for path in sorted(STAGE.rglob("*")) if path.is_file() and not path.is_symlink()}
     place_text("manifest.json", json.dumps({
         "application": "SCENE App", "version": VERSION, "license": "AGPL-3.0-or-later", "source": SOURCE_URL, "target": TARGET,
-        "python": sys.version.split()[0], "dependencies": {name: importlib.metadata.version(name) for name in NOTICE_PACKAGES},
+        "python": sys.version.split()[0], "dependencies": {name: importlib.metadata.version(name) for name in (*QT_PACKAGES, *NOTICE_PACKAGES)},
         "executable": EXECUTABLE.relative_to(STAGE).as_posix(), "app_sources": app_sources(), "files": files,
     }, ensure_ascii=False, indent=2) + "\n")
     if MACOS:

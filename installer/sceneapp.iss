@@ -75,6 +75,7 @@ Type: filesandordirs; Name: "{app}\PySide6"
 Type: filesandordirs; Name: "{app}\shiboken6"
 Type: filesandordirs; Name: "{app}\licenses"
 Type: filesandordirs; Name: "{app}\vendor"
+Type: filesandordirs; Name: "{app}\packages"
 Type: files; Name: "{app}\ffmpeg.exe"
 
 [Files]

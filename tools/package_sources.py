@@ -118,7 +118,7 @@ def main() -> None:
     package_app()
     if not args.app_only:
         package_python()
-        package_pinned("qt", [path for path, _name in license_files("pyside6-essentials")])
+        package_pinned("qt", [VENDOR / "LGPL-3.0.txt", VENDOR / "GPL-3.0.txt"])
         package_pinned("midi", [VENDOR / "fluidsynth.json"] + [VENDOR / name for name in (
             "FLUIDSYNTH-LICENSE.txt", "FLUIDR3-LICENSE.txt", "MIDI-DEPENDENCY-LICENSES.txt")])
         package_ffmpeg()

@@ -15,7 +15,7 @@ if os.environ.get("CI"):  # A test that hangs shows where, instead of using up t
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, QTimer, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
@@ -61,9 +61,13 @@ class QtCase(unittest.TestCase):
 
     @staticmethod
     def settle():
-        QApplication.processEvents()
-        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)  # Outside exec() Qt leaves these waiting.
-        QApplication.processEvents()
+        """Handle everything that is waiting. A loop of its own, since processEvents()
+        does not return on macOS while timers are running."""
+        for _ in range(2):
+            loop = QEventLoop()
+            QTimer.singleShot(1, loop.quit)  # A real timer, so that the others get their turn.
+            loop.exec()
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
     def wait(self, condition, seconds=8, message=None):
         deadline = time.monotonic() + seconds
