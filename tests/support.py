@@ -1,5 +1,6 @@
 """Shared helpers: the bundled programs, and Qt without a visible window."""
 
+import faulthandler
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,8 @@ import unittest
 
 # Nothing appears on the operator's screen, and machines without one can run the tests.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.environ.get("CI"):  # A test that hangs shows where, instead of using up the job's time.
+    faulthandler.dump_traceback_later(240, exit=True)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 

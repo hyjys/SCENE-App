@@ -284,8 +284,10 @@ class ErrorAndProcessTests(unittest.TestCase):
         self.assertEqual(backend.downloads_dir(), ROOT / "Downloads")
         with patch.object(backend, "COMPILED", True), patch.object(backend, "WINDOWS", False):
             self.assertEqual(backend.downloads_dir(), Path.home() / "Downloads" / "SCENE App")
-        with patch.object(backend, "COMPILED", True), patch.object(backend, "WINDOWS", True):
+        with patch.object(backend, "COMPILED", True), patch.object(backend, "WINDOWS", True), patch.object(backend, "MACOS", False):
             self.assertEqual(backend.downloads_dir(), ROOT / "Downloads")
+        with patch.object(backend, "COMPILED", True), patch.object(backend, "MACOS", True):
+            self.assertEqual(backend.app_dir(), ROOT.parent / "Resources")  # Inside the application bundle.
 
 
 class ModuleApiTests(unittest.TestCase):
