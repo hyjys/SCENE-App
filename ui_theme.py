@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialo
                                QStyleOptionSlider, QVBoxLayout, QWidget)
 
 from backend import app_dir
+from scene_platform import register_font
 from ui_translations import tr
 
 
@@ -108,6 +109,7 @@ def prepare_ui() -> QApplication:
         if not path.is_file():
             raise RuntimeError(tr("동봉된 글꼴 파일을 찾을 수 없습니다: {path}", path=path))
         # For this process only; nothing is installed in the system.
+        register_font(path)
         if QFontDatabase.addApplicationFont(str(path)) < 0:
             raise RuntimeError(tr("동봉된 글꼴을 불러올 수 없습니다: {path}", path=path))
         _loaded_fonts.append(path)

@@ -29,6 +29,31 @@ def user_folder(kind: str) -> Path:
     return Path(os.environ.get(name) or home / fallback)
 
 
+def register_font(path: Path) -> None:
+    """Make macOS itself know a bundled font, for this process only.
+
+    Nanum Gothic is on Apple's list of fonts to download. When a character is
+    missing from it, for example an emoji, Qt asks macOS for the family by name,
+    which would wait for that download although Qt already has the file.
+    """
+    if not MACOS:
+        return
+    import ctypes
+    foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    text = ctypes.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
+    foundation.CFURLCreateFromFileSystemRepresentation.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool)
+    foundation.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+    foundation.CFRelease.argtypes = (ctypes.c_void_p,)
+    foundation.CFRelease.restype = None
+    text.CTFontManagerRegisterFontsForURL.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p)
+    text.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
+    name = os.fsencode(path)
+    url = foundation.CFURLCreateFromFileSystemRepresentation(None, name, len(name), False)
+    if url:
+        text.CTFontManagerRegisterFontsForURL(url, 1, None)  # 1: this process
+        foundation.CFRelease(url)
+
+
 def process_running(pid: int) -> bool:
     """Whether a process exists; doubtful cases count as running."""
     if not WINDOWS:

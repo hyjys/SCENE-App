@@ -21,6 +21,13 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(self.folders(False, True), ("/home/op/Library/Application Support", "/home/op/Library/Caches"))
         self.assertEqual(self.folders(False, False, XDG_CONFIG_HOME="", XDG_CACHE_HOME="/fast"), ("/home/op/.config", "/fast"))
 
+    @unittest.skipUnless(platform.MACOS, "macOS would download the font")
+    def test_a_character_missing_from_the_bundled_font_does_not_wait_for_a_download(self):
+        code = ("import support; from ui_theme import prepare_ui, label; prepare_ui(); "
+                "print(label('\U0001f600 \u3042').sizeHint().width() > 0)")
+        result = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.stdout.strip(), "True", result.stderr)
+
     def test_running_and_ended_processes_are_told_apart(self):
         self.assertTrue(platform.process_running(os.getpid()))
         ended = subprocess.Popen([sys.executable, "-c", ""])
